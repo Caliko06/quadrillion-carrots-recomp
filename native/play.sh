@@ -32,6 +32,7 @@ if [ "${1:-}" != --open ] || [ ! -d "$APP" ]; then
   plutil -replace CFBundleName -string "Quadrillion Carrots" "$I"
   plutil -replace CFBundleIdentifier -string local.quadrillion-carrots.native "$I"
   plutil -replace LSApplicationCategoryType -string public.app-category.games "$I"
+  plutil -replace LSSupportsGameMode -bool YES "$I"
   plutil -replace LSEnvironment -json "{\"W64_LEARN_DIR\":\"$P/learn\",\"SteamAppId\":\"5152560\",\"SteamGameId\":\"5152560\",\"CARROTS_STEAM_READONLY\":\"1\",\"W64_NOALERT\":\"1\",\"W64_ARGS\":\"-force-d3d11,-logFile,C:\\\\daisy\\\\Player.log\"}" "$I"
   codesign -s - -f "$APP" && codesign -v "$APP"
 fi

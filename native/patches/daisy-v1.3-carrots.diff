@@ -587,7 +587,7 @@ index ac2a122..51a6e5e 100644
      for (int k = 0; k < 16; k++) c->r[k] = CTX_REG(x, k);
      c->eip = CTX_RIP(x); c->mxcsr = *(const uint32_t *)(x + 0x34);
 diff --git a/w64/d3d11.m b/w64/d3d11.m
-index 6b615ac..fa934cb 100644
+index 6b615ac..4d02466 100644
 --- a/w64/d3d11.m
 +++ b/w64/d3d11.m
 @@ -1,6 +1,8 @@
@@ -734,7 +734,18 @@ index 6b615ac..fa934cb 100644
          static int said; if (!said++) fprintf(stderr, "d3d11: depth initial data that is not one value is not uploaded (format %u)\n", o->fmt);
          [b release]; return;
      }
-@@ -235,7 +323,12 @@ static void made_shader(const char *name, const void *code, uint64_t n, const vo
+@@ -152,6 +240,10 @@ static uint32_t mktex(int dim, uint32_t w, uint32_t h, uint32_t dep, uint32_t mi
+     if (usage == 3) { if (init) for (uint32_t s = 0; s < arr * mips; s++) { uint32_t r, rs; pitch(o, s % mips, &r, &rs); for (uint32_t y = 0; y < rs; y++) memcpy((uint8_t *)o->stg.contents + o->stgoff[s] + y * o->stgpitch[s % mips], (uint8_t *)init[2*s] + y * (uint32_t)init[2*s+1], r); } *out = o; return 0; }
+     MTLTextureDescriptor *t = [MTLTextureDescriptor new]; t.pixelFormat = f.pf; t.width = w; t.height = h; t.mipmapLevelCount = mips; t.storageMode = MTLStorageModePrivate; t.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView | (bind & 0x60 ? MTLTextureUsageRenderTarget : 0) | (bind & 0x80 ? MTLTextureUsageShaderWrite : 0); if ((bind & 0x80) && (f.pf == MTLPixelFormatR32Uint || f.pf == MTLPixelFormatR32Sint)) { if (@available(macOS 14.0, *)) t.usage |= MTLTextureUsageShaderAtomic; }
+     if (misc & 1 && f.blk == 1) t.usage |= MTLTextureUsageRenderTarget;
++    /* PixelFormatView turns off Apple's lossless compression, and every render target Unity makes is typeless. Only a view of
++       another format needs it (sRGB pairs do not): depth, R32 and UAV targets keep it (measured in armhost/dxmt_shim.m) */
++    static int keep = -1; if (keep < 0) keep = getenv("W64_KEEPVIEW") != 0;
++    if (!keep && (t.usage & MTLTextureUsageRenderTarget) && !(t.usage & MTLTextureUsageShaderWrite) && f.pf != MTLPixelFormatR32Uint && f.pf != MTLPixelFormatR32Float && f.pf < MTLPixelFormatDepth16Unorm) t.usage &= ~MTLTextureUsagePixelFormatView;
+     if (dim == 3) { t.textureType = MTLTextureType3D; t.depth = dep; } else if (misc & 4) { t.textureType = arr > 6 ? MTLTextureTypeCubeArray : MTLTextureTypeCube; t.arrayLength = arr > 6 ? arr / 6 : 1; } else if (samp > 1) { t.textureType = arr > 1 ? MTLTextureType2DMultisampleArray : MTLTextureType2DMultisample; t.sampleCount = samp; t.arrayLength = arr; } else if (arr > 1) { t.textureType = MTLTextureType2DArray; t.arrayLength = arr; } else t.textureType = MTLTextureType2D;
+     o->tex = [g_dev newTextureWithDescriptor:t]; [t release]; if (!o->tex) return E_FAIL;
+     if (init) { t_creating = 1; for (uint32_t s = 0; s < arr * mips; s++) if (init[2*s]) upload(o, s, (void *)init[2*s], (uint32_t)init[2*s+1], init[2*s+1] >> 32, 0); t_creating = 0; }
+@@ -235,7 +327,12 @@ static void made_shader(const char *name, const void *code, uint64_t n, const vo
      NSData *j = [NSData dataWithContentsOfFile:[NSString stringWithFormat:@"%s.json", base]]; if (!j) return;
      *bi = [[NSJSONSerialization JSONObjectWithData:j options:0 error:nil] retain];
      NSString *src = [NSString stringWithContentsOfFile:[NSString stringWithFormat:@"%s.metal", base] encoding:NSUTF8StringEncoding error:nil]; if (!src) return;
@@ -748,7 +759,7 @@ index 6b615ac..fa934cb 100644
      id<MTLLibrary> l = [g_dev newLibraryWithSource:src options:o error:&e]; *fn = [l newFunctionWithName:[NSString stringWithUTF8String:name]]; [l release];
      if (!*fn) fprintf(stderr, "d3d11: shader source %s did not compile: %s\n", name, e.localizedDescription.UTF8String ?: "no such function");
  }
-@@ -286,9 +379,17 @@ static uint32_t mkshader(const char *k, const char *iface, const void *code, uin
+@@ -286,9 +383,17 @@ static uint32_t mkshader(const char *k, const char *iface, const void *code, uin
  /* D3D11_DEPTH_STENCIL_VIEW_DESC: format, dimension (2D = 3, 2D array = 4, 2DMS = 5), flags, then mip / first slice / count */
  M(ID3D11DepthStencilView, GetDesc, void, obj *v, uint32_t *d) { memset(d, 0, 24); d[0] = v->vfmt; int arr = v->vcount > 1; d[1] = arr ? 4 : 3; d[3] = v->vmip; if (arr) { d[4] = v->vslice; d[5] = v->vcount; } }
  M(ID3D11Device, CreatePredicate, uint32_t, obj *t, const uint32_t *d, obj **o) { if (!o) return 1; *o = mk(K_QUERY, "ID3D11Predicate", "ID3D11DeviceChild ID3D11Asynchronous ID3D11Query"); (*o)->qtype = d[0]; return 0; }
@@ -768,7 +779,7 @@ index 6b615ac..fa934cb 100644
      /* D3D11_OPTIONS: ConstantBufferOffsetting (field 7; *SetConstantBuffers1 keeps the offsets). Qt Quick's smoke test refuses D3D11 without it */
      if (f == 5 && n >= 32) ((uint32_t *)d)[7] = 1;
      return 0; }
-@@ -357,21 +458,24 @@ static uint32_t mkshader(const char *k, const char *iface, const void *code, uin
+@@ -357,21 +462,24 @@ static uint32_t mkshader(const char *k, const char *iface, const void *code, uin
  M(ID3D11DeviceContext, ClearState, void, obj *t) { end_enc(); memset(&C, 0, sizeof C); C.smask = ~0u; g_gs = g_hs = g_ds = 0; }
  M(ID3D11DeviceContext, GetType, uint32_t, obj *t) { return 0; }
  M(ID3D11DeviceContext, GetContextFlags, uint32_t, obj *t) { return 0; }
@@ -799,7 +810,7 @@ index 6b615ac..fa934cb 100644
      MTLRenderPipelineDescriptor *d = [[MTLRenderPipelineDescriptor new] autorelease]; d.vertexFunction = k.vs->fn; d.fragmentFunction = k.ps ? k.ps->fn : nil; d.rasterSampleCount = k.smp; d.inputPrimitiveTopology = (MTLPrimitiveTopologyClass)k.tc;
      MTLVertexDescriptor *v = [MTLVertexDescriptor vertexDescriptor]; uint32_t ub = 0; NSArray *at = k.vs->bi[@"attr"];
      for (NSArray *a in at) { int ok = 0; for (int i = 0; k.il && i < k.il->nel; i++) if (!strcasecmp(k.il->el[i].sem, [a[0] UTF8String]) && k.il->el[i].idx == [a[1] unsignedIntValue]) { uint32_t s = k.il->el[i].slot, r = [a[2] unsignedIntValue]; v.attributes[r].format = vf(k.il->el[i].fmt); v.attributes[r].offset = k.il->el[i].off; v.attributes[r].bufferIndex = 30 - s; ok = 1;
-@@ -385,15 +489,28 @@ static uint32_t mkshader(const char *k, const char *iface, const void *code, uin
+@@ -385,15 +493,28 @@ static uint32_t mkshader(const char *k, const char *iface, const void *code, uin
              MTLVertexBufferLayoutDescriptor *l = vd.layouts[a.bufferIndex]; fprintf(stderr, "d3d11:   attr %d fmt %lu off %lu buf %lu stride %lu step %lu/%lu\n", i, (unsigned long)a.format, (unsigned long)a.offset, (unsigned long)a.bufferIndex, (unsigned long)l.stride, (unsigned long)l.stepFunction, (unsigned long)l.stepRate); }
              for (int i = 0; i < 8; i++) { MTLRenderPipelineColorAttachmentDescriptor *c = d.colorAttachments[i]; if (c.pixelFormat) fprintf(stderr, "d3d11:   color %d fmt %lu blend %d\n", i, (unsigned long)c.pixelFormat, (int)c.blendingEnabled); }
              fprintf(stderr, "d3d11:   depth %lu stencil %lu samples %lu\n", (unsigned long)d.depthAttachmentPixelFormat, (unsigned long)d.stencilAttachmentPixelFormat, (unsigned long)d.rasterSampleCount); } } g_pso[kd] = p ? p : [NSNull null]; [p release]; return p; }
@@ -834,7 +845,7 @@ index 6b615ac..fa934cb 100644
  /* a geometry shader that only passes vertices on and picks the slice is built into a second form of each vertex shader it fits */
  static obj *slice_vs(obj *vs, obj *gs) { for (int i = 0; i < 8; i++) if (vs->vgs[i] == gs) return vs->var[i]; NSString *s = [NSString stringWithFormat:@"%s__%s", vs->name, gs->name]; obj *o = 0; id<MTLFunction> mf = nil; id mb = nil; if (!g_bind[s] && vs->code && gs->code) made_shader(s.UTF8String, vs->code, vs->ncode, gs->code, gs->ncode, gs->name, &mf, &mb);
      if (g_bind[s] || mb) { o = mk(K_SH, "ID3D11VertexShader", "ID3D11DeviceChild"); snprintf(o->name, 64, "%s", s.UTF8String); o->fn = mf ?: [g_lib newFunctionWithName:s]; o->bi = mb ?: [g_bind[s] retain]; } else fprintf(stderr, "d3d11: no form of %s for %s\n", vs->name, gs->name); for (int i = 0; i < 8; i++) if (!vs->vgs[i]) { vs->vgs[i] = gs; vs->var[i] = o; break; } return o; }
-@@ -401,7 +518,7 @@ static void bindstage(int s, id enc) {
+@@ -401,7 +522,7 @@ static void bindstage(int s, id enc) {
  static void d11x(int indexed, uint32_t n, uint32_t ni, uint32_t first, int32_t base, uint32_t si);
  /* tessellation, or a geometry shader that is more than a pass-through, runs through the Direct3D 12 path (d3d12.h d11x) */
  static int x11(void) { return g_hs || g_ds || (g_gs && !g_gs->bi); }
@@ -843,7 +854,7 @@ index 6b615ac..fa934cb 100644
  static int predraw_(void) {
      if (g_gs || g_hs || g_ds) { static int n; if (n++ < 5) fprintf(stderr, "d3d11: draw with a geometry or tessellation shader skipped\n"); return 0; }
      if (!C.s[VS].sh || !C.s[VS].sh->fn || (C.s[PS].sh && !C.s[PS].sh->fn) || C.topo < 1 || C.topo > 5) return 0;
-@@ -423,18 +540,18 @@ static int d11state(id<MTLRenderCommandEncoder> e) {
+@@ -423,18 +544,18 @@ static int d11state(id<MTLRenderCommandEncoder> e) {
  X(DrawIndexedInstanced, void, uint32_t n, uint32_t i, uint32_t f, int32_t b, uint32_t fi_) { dri(n, i, f, b, fi_); }
  X(DrawInstancedIndirect, void, obj *b, uint32_t o) { if (predraw()) [g_re drawPrimitives:prim() indirectBuffer:b->buf indirectBufferOffset:o]; }
  X(DrawIndexedInstancedIndirect, void, obj *b, uint32_t o) { if (C.ib && predraw()) [g_re drawIndexedPrimitives:prim() indexType:C.ibf == 57 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32 indexBuffer:C.ib->buf indexBufferOffset:C.ibo indirectBuffer:b->buf indirectBufferOffset:o]; }
@@ -867,7 +878,7 @@ index 6b615ac..fa934cb 100644
      if (r->tex) upload(r, sub, p, rp, dp, box); }
  static void copysub(obj *d, uint32_t ds, uint32_t x, uint32_t y, uint32_t z, obj *s, uint32_t ss, const uint32_t *box) {
      id<MTLBlitCommandEncoder> e = blit();
-@@ -451,14 +568,21 @@ static void copysub(obj *d, uint32_t ds, uint32_t x, uint32_t y, uint32_t z, obj
+@@ -451,14 +572,21 @@ static void copysub(obj *d, uint32_t ds, uint32_t x, uint32_t y, uint32_t z, obj
  X(CopySubresourceRegion1, void, obj *d, uint32_t ds, uint32_t x, uint32_t y, uint32_t z, obj *s, uint32_t ss, const uint32_t *box, uint32_t fl) { copysub(d, ds, x, y, z, s, ss, box); wrote(d); }   /* the copy flags only allow a driver to skip work */
  X(CopyResource, void, obj *d, obj *s) { uint32_t n = d->kind == K_BUF ? 1 : d->mips * d->arr; for (uint32_t i = 0; i < n; i++) copysub(d, i, 0, 0, 0, s, i, 0); wrote(d); }
  X(GenerateMips, void, obj *v) { if (v->tex && v->tex.mipmapLevelCount > 1) { id<MTLBlitCommandEncoder> e = blit(); [e generateMipmapsForTexture:v->tex]; [e endEncoding]; } }
@@ -893,7 +904,7 @@ index 6b615ac..fa934cb 100644
  X(SetPredication, void, obj *p, int v) { if (p) { static int n; if (n++ < 3) fprintf(stderr, "d3d11: predication ignored\n"); } }
  /* ---- devices, DXGI */
  static int init(void) {
-@@ -493,8 +617,44 @@ static void swsize(void *hwnd, uint32_t *w, uint32_t *h) {
+@@ -493,8 +621,44 @@ static void swsize(void *hwnd, uint32_t *w, uint32_t *h) {
      if (!*w || !*h) { NSView *v = w64_view(hwnd); __block NSSize z = {0, 0}; void (^g)(void) = ^{ z = v.bounds.size; }; if (pthread_main_np()) g(); else dispatch_sync(dispatch_get_main_queue(), g);
          if (!*w) *w = z.width; if (!*h) *h = z.height; }
      if (!*w) *w = 1; if (!*h) *h = 1; }
@@ -939,7 +950,7 @@ index 6b615ac..fa934cb 100644
      fprintf(stderr, "d3d11: swap chain %ux%u (asked %ux%u), format %u, view %s\n", s->st[0], s->st[1], aw, ah, s->st[4], v ? "ok" : "MISSING");
      s->layer = [CAMetalLayer layer]; s->layer.device = g_dev; s->layer.pixelFormat = MTLPixelFormatBGRA8Unorm; s->layer.framebufferOnly = NO; s->layer.drawableSize = CGSizeMake(s->st[0], s->st[1]); s->layer.frame = v.bounds; s->layer.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable; CAMetalLayer *ly = [s->layer retain]; __block NSWindow *wn = nil; void (^at)(void) = ^{ [CATransaction begin]; [CATransaction setDisableActions:YES];
          /* the game's layer sits on top of the window's own layer, filling it: replacing the layer of a layer-backed view is
-@@ -530,7 +690,7 @@ static void present_draw(id<MTLTexture> src, id<MTLTexture> dst) {
+@@ -530,7 +694,7 @@ static void present_draw(id<MTLTexture> src, id<MTLTexture> dst) {
      MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor]; rp.colorAttachments[0].texture = dst; rp.colorAttachments[0].loadAction = MTLLoadActionDontCare; rp.colorAttachments[0].storeAction = MTLStoreActionStore;
      id<MTLRenderCommandEncoder> r = [(g_pcb ? g_pcb : cb()) renderCommandEncoderWithDescriptor:rp]; if (pe2_present_fence) [r waitForFence:pe2_present_fence beforeStages:MTLRenderStageFragment]; [r setRenderPipelineState:g_blitp]; [r setFragmentTexture:src atIndex:0]; [r drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3]; [r endEncoding];
  }
@@ -948,7 +959,7 @@ index 6b615ac..fa934cb 100644
      if (dr) { MTLPixelFormat p = s->back->tex.pixelFormat; id<MTLTexture> src = s->back->tex;
          /* a window layer takes BGRA, not RGBA (Apple's drivers refuse RGBA8 and keep the old format) */
          MTLPixelFormat lf = p == MTLPixelFormatRGBA8Unorm ? MTLPixelFormatBGRA8Unorm : p == MTLPixelFormatRGBA8Unorm_sRGB ? MTLPixelFormatBGRA8Unorm_sRGB : p;
-@@ -539,8 +699,11 @@ static void present_draw(id<MTLTexture> src, id<MTLTexture> dst) {
+@@ -539,8 +703,11 @@ static void present_draw(id<MTLTexture> src, id<MTLTexture> dst) {
              id<MTLBlitCommandEncoder> e = [cb() blitCommandEncoder]; [e copyFromTexture:src sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(src.width, src.height, 1) toTexture:dr.texture destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)]; [e endEncoding];
          } else present_draw(src, dr.texture);   /* another format or size (Retina, a resized window): drawn, not copied; nothing was shown before */
          [cb() presentDrawable:dr]; }
