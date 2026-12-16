@@ -42,3 +42,16 @@ mac='build/unity-mac/macos_arm64_player_nondevelopment_il2cpp/UnityPlayer.app/Co
 De 53,656 ocurrencias DXBC hay 30,358 contenedores únicos. HLSLcc y `newLibraryWithSource` compilaron 32 de 32 con `RDEF`, todos provenientes de `sharedassets0.assets`. Los otros 30,326 carecen de esa tabla. En una muestra de 48 gráficos y 43 de cómputo sin `RDEF`, todos terminaron en SIGSEGV. Un reporte de diagnóstico ubicó el acceso inválido en `ShaderInfo::GetShaderVarFromOffset`. El traductor por lotes clasifica esos casos como `missing_rdef` y registra el resto en `translated/results.json`.
 
 Faltan reconstruir o remapear bindings desde la reflexión serializada de Unity, validar layouts y enlaces entre etapas con pipelines Metal, y reserializar las variantes traducidas dentro de los assets. Cobertura con bindings verificados e insertados en datos del juego: 0 de 30,358. Los MSL compilados son artefactos de prueba independientes.
+
+## Conversión a Metal
+
+```sh
+cd build/macshaders && ../shaders/venv/bin/python -I ../../native/shaders/macmetal.py convert \
+  ../../game/Quadrillion_Carrots_Data converted2 --used ../../native/build/daisy/learn
+```
+
+`macmetal.py` agrega a cada Shader los programas Metal (plataforma 14) y a cada ComputeShader sus variantes, con los
+bindings que el juego serializa. Resultado del 2026-12-16 en los ocho archivos con shaders: 7,534 de 7,534 vértices, 46,361 de 46,363
+píxeles y 59 de 59 de cómputo (los dos fallos: `sampleinfo` y `u1 in texture`). Convertido no quiere decir verificado:
+con la conversión anterior (40,581 píxeles) el menú y la granja se dibujaban, con la granja lavada; esta
+todavía no se ha visto en pantalla. `extract.py` y `mtlharness.m` sirven para compilar todos los programas fuera del juego.

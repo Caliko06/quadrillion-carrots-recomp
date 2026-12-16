@@ -38,3 +38,9 @@ for source in UnityPy.load(str(original)).objects:
             assert f.read(12) in (value,bytes(12))
             f.seek(-12,1)
             f.write(value if '--urp' in sys.argv else bytes(12))
+
+# The Windows build asks for split graphics jobs (mode 6). On Metal that ends in a bus error in
+# ConstantBuffersMetal::PrepareConstantBuffer (constant buffer index past the end); 2 is the ordinary render thread.
+boot=Path('UnityPlayer.app/Contents/Resources/Data/boot.config')
+text=boot.read_text().replace('gfx-enable-gfx-jobs=1','gfx-enable-gfx-jobs=0').replace('gfx-threading-mode=6','gfx-threading-mode=2')
+boot.unlink(); boot.write_text(text)

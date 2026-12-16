@@ -24,7 +24,7 @@ fi
 export DAISY_STEAMCLIENT="$HOME/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamclient.dylib"
 export HOME="$PWD/home" CFFIXED_USER_HOME="$PWD/home" W64_ROOT="$PWD/data" W64_NOALERT=1 W64_MUTE=1 W64_EAGER=1 SteamAppId=5152560 SteamGameId=5152560 CARROTS_STEAM_READONLY=1
 ulimit -c 0
-DYLD_INSERT_LIBRARIES="$PWD/mute.dylib" ./UnityPlayer.app/Contents/MacOS/UnityPlayer -logFile "$PWD/player.log" -force-metal -noaudio -disable-crash-handler -screen-fullscreen 0 -screen-width 960 -screen-height 540 "$@" >run.log 2>&1 &
+DYLD_INSERT_LIBRARIES="$PWD/mute.dylib" ./UnityPlayer.app/Contents/MacOS/UnityPlayer -logFile "$PWD/player.log" -force-metal -noaudio -disable-crash-handler -screen-fullscreen 0 -screen-width "${MAC_WIDTH:-960}" -screen-height "${MAC_HEIGHT:-540}" "$@" >run.log 2>&1 &
 pid=$!
 echo "$pid" >pid
 
@@ -48,6 +48,11 @@ for ((i=0;i<${SECONDS_LIMIT:-32};i++)); do
             grep -q "Field .*generates" player.log; then
             sleep 4
             capture farm
+            if [ -n "${MAC_GLASS:-}" ]; then   # what reaches the display (native/tools/glass.swift), seconds per mode
+                for m in still pan latency; do ../tools/glass "$pid" "glass-$m.tsv" "$m" "$MAC_GLASS" | tee "glass-$m.txt"; done
+                for _ in 1 2 3; do ioreg -r -d 1 -w 0 -c IOAccelerator | grep -o '"Device Utilization %"=[0-9]*'; sleep 1; done
+                footprint "$pid" | sed -n 2p; capture end
+            fi
             state=farm
             break
         fi

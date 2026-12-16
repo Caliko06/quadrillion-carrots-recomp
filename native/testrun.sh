@@ -2,7 +2,7 @@
 # Muted (W64_MUTE=1), bounded run of the native ARM64 build (native/build/daisy), for measurements and screenshots.
 # The save is copied into the app's own data folder; Steam account writes are no-ops.
 #   native/testrun.sh <label> [seconds-after-window] [input-script]     (input script: see armhost/testrun.sh,
-#   plus: sample <name> <secs> | gpu <name> | cpu <name>)
+#   plus: sample <name> <secs> | gpu <name> | cpu <name> | glass <name> still|pan|latency <secs>)
 # env CARROTS_SAVE  dir holding Game/ and Platform/ (default build/save-backup); CARROTS_ARGS comma-separated player args
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -18,6 +18,7 @@ echo "native-$LABEL pid=$$" > "$LOCK/owner"; trap 'rm -rf "$LOCK"' EXIT
 pgrep -f '^([A-Za-z]:\\|[^ ]*/wine[0-9]* ).*Quadrillion_Carrots\.exe|Carrots\.app/Contents/MacOS/Carrots' >/dev/null && { echo "a game is already running"; exit 3; }
 pgrep -x steam_osx >/dev/null || { echo "Steam is not running: the game cannot start"; exit 5; }
 for s in findwin ginput uptime; do [ "$T/$s" -nt "$ROOT/armhost/tools/$s.swift" ] || swiftc -O -o "$T/$s" "$ROOT/armhost/tools/$s.swift"; done
+[ "$T/glass" -nt "$ROOT/native/tools/glass.swift" ] || swiftc -O -o "$T/glass" "$ROOT/native/tools/glass.swift"
 [ "$T/perf.dylib" -nt "$ROOT/armhost/tools/perf.m" ] || clang -arch arm64 -dynamiclib -O2 -fno-objc-arc -framework Metal -framework QuartzCore -framework Foundation -o "$T/perf.dylib" "$ROOT/armhost/tools/perf.m"
 rm -rf "$RUN"; mkdir -p "$RUN" "$B/learn"
 SAVE="$B/data/AppData/OWN IT SOLUTIONS/Quadrillion Carrots"; S="${CARROTS_SAVE:-$ROOT/build/save-backup}"
@@ -53,6 +54,7 @@ while read -r -u3 at cmd a1 a2 a3; do
     click) "$T/ginput" "$GPID" click $((WX + a1 * WW / 100)) $((WY + a2 * WH / 100)) ;;
     move)  "$T/ginput" "$GPID" move $((WX + WW / 2)) $((WY + WH / 2)) "$a1" "$a2" ;;
     drag)  "$T/ginput" "$GPID" drag $((WX + WW / 2)) $((WY + WH / 2)) "$a1" "$a2" "$a3" ;;
+    glass) "$T/glass" "$GPID" "$RUN/glass-$a1.tsv" "$a2" "${a3:-10}" | tee "$RUN/glass-$a1.txt" ;;   # what reaches the display
     *)     echo "unknown command: $cmd" ;;
   esac
 done 3< "$SCRIPT"

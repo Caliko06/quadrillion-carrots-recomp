@@ -1,0 +1,423 @@
+"""Add Metal (shader platform 14) programs to the game's Shader objects, offline, from their D3D11 programs.
+
+  macmetal.py convert <data dir> <out dir> [--used <learn dir>]   clone data, add Metal to every Shader
+  macmetal.py one <dxbc> <out.metal>                              translate one DXBC (bindings at D3D registers)
+
+How the official macOS player binds a Metal program (UnityPlayer.dylib 6000.6.11f1, names from the dSYM):
+  - CreateMetalShaderShaderLab 0xc31434 reads the payload header; CreateFromShaderLabSource 0xc2f8fc compiles
+    the source (or a metallib with flag 0x100) and copies GpuProgramParameters from the serialized parameter
+    blocks (0xc2faa4): resources bind by the serialized slots, not by reflection.
+  - CreateRenderPipeline 0xc32b20 matches vertex channels to the function's vertexAttributes by index; the
+    official channels use target 13 + attribute index.
+  - GetShaderGenerateFunctionConstants 0xc3061c sets function constant 1 to the colour output remap (one nibble
+    per target); flag 0x20 says the source reads it (CreateFunctionAndCache 0xc30bc4).
+Translation is pe2mac/dxbc.py (DAISY, the native port's translator): constant buffers stay raw uint4 arrays, so
+their layout is the D3D11 layout the serialized parameter blocks already describe.
+Slots: constant buffer bN -> buffer(N); texture tN -> texture(N); sampler sN -> sampler(N), or a constexpr
+sampler when the blocks name it inline; buffers (t or u registers) -> buffer slots after the last constant buffer.
+"""
+import argparse, hashlib, json, os, re, shutil, struct, subprocess, sys
+from collections import Counter
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parents[1] / 'build' / 'daisy-src' / 'pe2mac'))
+import blob
+import dxbc
+
+FUNC = 'xlatMtlMain'
+D3D_VS, D3D_PS = (15, 16), (17, 18)
+METAL_VS, METAL_FS = 23, 24
+FLAGS = 0x25 | 0x80   # official 6000.6 programs carry 0x25 (bit 2: no buffer upgrade pass); 0x80: no fast math (0xc2ff54)
+FLAG_REMAP = 0x20     # source reads rp_output_remap_mask
+# Unity ShaderChannel -> D3D semantic (the D3D11 channel target is a fixed function of the source channel)
+CHANNEL_SEMANTIC = {0: ('POSITION', 0), 1: ('NORMAL', 0), 2: ('TANGENT', 0), 3: ('COLOR', 0),
+                    **{4 + n: ('TEXCOORD', n) for n in range(8)}, 12: ('BLENDWEIGHTS', 0), 13: ('BLENDINDICES', 0)}
+ATTRIB0 = 13
+
+
+class Unsupported(Exception):
+    pass
+
+
+def inline_sampler(kind):
+    """InlineSamplerType bits as serialized: filter 0-1, wrap U/V/W 2-7 (repeat, clamp, mirror, mirror once),
+    compare 8. Emitted as HLSLcc's Metal backend does (toMetalDeclaration.cpp EmitInlineSampler)."""
+    f, wraps, cmp = kind & 3, [(kind >> s) & 3 for s in (2, 4, 6)], kind >> 8 & 1
+    if kind >> 9: raise Unsupported(f'inline sampler bits {kind:#x}')
+    name = {0: 'repeat', 1: 'clamp_to_edge', 2: 'mirrored_repeat', 3: 'mirrored_repeat'}
+    out = ['compare_func::greater_equal'] if cmp else []
+    out.append({0: 'filter::nearest,mip_filter::nearest', 1: 'filter::linear,mip_filter::nearest',
+                2: 'filter::linear,mip_filter::linear'}.get(f) or 'filter::linear,mip_filter::linear')
+    if len(set(wraps)) == 1: out.append(f'address::{name[wraps[0]]}')
+    else: out.append('s_address::%s,t_address::%s,r_address::%s' % tuple(name[w] for w in wraps))
+    return ','.join(out)
+
+
+def merged(params, common):
+    """resources one program sees: its parameter block plus the pass-wide common parameters"""
+    cbs = {c['bind'][1]: c['name'] for c in params['cbs']}
+    for c in common.get('m_ConstantBufferBindings', []): cbs[c['m_Binding']['m_Slot']] = c['m_NameIndex']
+    tex = {t['bind'][1]: dict(dim=t['flags'] >> 1, ms=t['flags'] & 1) for t in params['textures']}
+    for t in common.get('m_TextureParams', []): tex[t['m_Binding']['m_Slot']] = dict(dim=t['m_Dim'], ms=int(t['m_MultiSampled']))
+    bufs = {b['bind'][1] for b in params['buffers']}
+    # pass-wide buffers: D3D register -> Metal slot (moved by stage_common when it meets a pass-wide constant buffer)
+    cmap = common.get('_d3d_slot', {})
+    cbuf = {b['m_Binding']['m_Slot']: cmap.get(b['m_Binding']['m_Slot'], b['m_Binding']['m_Slot']) for b in common.get('m_BufferParams', [])}   # Metal slot -> D3D register
+    uavs = {u['bind'][1] for u in params['uavs']} | {u['m_Binding']['m_Slot'] for u in common.get('m_UAVParams', [])}
+    inl = {s['b']: s['c'] for s in params['samplers']}
+    for s in common.get('m_Samplers', []): inl[s['m_Binding']['m_Slot']] = s['sampler']
+    common_cbs = {c['m_Binding']['m_Slot'] for c in common.get('m_ConstantBufferBindings', [])}
+    return dict(cbs=cbs, common_cbs=common_cbs, tex=tex, bufs=bufs, common_bufs=set(cbuf), common_buf_slot={str(d3d): metal for metal, d3d in cbuf.items()},
+                uavs=uavs, inline=inl)
+
+
+def buffer_plan(res):
+    """Metal buffer slot for every constant buffer ('cb', reg) and buffer ('t', reg) of one program.
+    Pass-wide common parameters are shared with the D3D11 programs, so they keep their D3D slot; a program's own
+    constant buffer keeps its register unless a pass-wide buffer holds that slot, then it moves to a free one;
+    the program's own buffers follow the last constant buffer."""
+    if res['uavs']: raise Unsupported('UAV in a graphics program')
+    if res['common_bufs'] & res['common_cbs']: raise Unsupported('pass-wide buffer on a pass-wide constant buffer slot')
+    plan = {('t', int(k)): v for k, v in res['common_buf_slot'].items()}
+    plan.update({('cb', k): k for k in res['common_cbs']})
+    taken = set(plan.values())
+    free = (n for n in range(31) if n not in taken and n not in res['cbs'])
+    for k in sorted(set(res['cbs']) - res['common_cbs']):
+        plan[('cb', k)] = k if k not in taken else next(free)
+    taken = set(plan.values())
+    base = max(taken, default=-1) + 1
+    plan.update({('t', k): base + i for i, k in enumerate(sorted(res['bufs'] - set(int(x) for x in res['common_buf_slot'])))})
+    if plan and max(plan.values()) > 30: raise Unsupported('more than 31 buffer slots')
+    return plan
+
+
+ARG = re.compile(r'(\b(cb|t|u|s)(\d+) \[\[(buffer|texture|sampler)\()(\d+)(\)\]\])')
+
+
+def translate(code, kind, res):
+    """D3D11 bytecode -> (MSL source, binding record). res: merged() of the program's serialized parameters."""
+    try:
+        text, bind = dxbc.rewrite(code, FUNC)
+    except dxbc.Bad as e:
+        raise Unsupported(str(e))
+    if bind.get('lens', -1) >= 0: raise Unsupported('buffer length table')
+    plan = buffer_plan(res)
+    used = Counter()
+
+    def slot(m):
+        pre, r, k, space, _, post = m.groups(); k = int(k)
+        if r == 'cb':
+            if ('cb', k) not in plan: raise Unsupported(f'cb{k} has no serialized parameter')
+            new = plan[('cb', k)]
+        elif r == 's': new = k
+        elif r == 't' and space == 'texture': new = k
+        elif r == 't' and space == 'buffer':
+            if ('t', k) not in plan: raise Unsupported(f'buffer t{k} has no serialized parameter')
+            new = plan[('t', k)]
+        else: raise Unsupported(f'{r}{k} in {space}')
+        used[(space, new)] += 1
+        return f'{pre}{new}{post}'
+    text = ARG.sub(slot, text)
+    if any(n > 1 for n in used.values()): raise Unsupported('two resources on one slot')
+    # inline samplers become constexpr samplers, like Unity's own Metal output
+    glob = []
+    for k, kd in sorted(res['inline'].items()):
+        decl = f'sampler s{k} [[sampler({k})]]'
+        if decl not in text: continue
+        text = text.replace(', ' + decl, '').replace(decl + ', ', '').replace(decl, '')
+        glob.append(f'constexpr sampler s{k}({inline_sampler(kd)});')
+    flags = FLAGS
+    if kind == 'ps':
+        outs = sorted({int(n) for n in re.findall(r'\[\[color\((\d+)\)\]\]', text)})
+        if outs:
+            glob.insert(0, 'constant uint32_t rp_output_remap_mask [[ function_constant(1) ]];')
+            glob[1:1] = [f'constant const uint rp_output_remap_{n} = (rp_output_remap_mask >> {4 * n}) & 0xF;' for n in outs]
+            text = re.sub(r'\[\[color\((\d+)\)\]\]', lambda m: f'[[color(rp_output_remap_{m[1]})]]', text)
+            flags |= FLAG_REMAP
+    if glob:
+        at = text.index('using namespace metal;\n') + len('using namespace metal;\n')
+        text = text[:at] + '\n'.join(glob) + '\n' + text[at:]
+    return text, bind, flags
+
+
+def vertex_channels(channels, isgn):
+    regs = {(e['name'].upper(), e['idx']): e['reg'] for e in isgn}
+    out = []
+    for src, _ in channels:
+        sem = CHANNEL_SEMANTIC.get(src)
+        if sem is None: raise Unsupported(f'channel {src}')
+        reg = regs.get(sem) if sem[0] != 'BLENDWEIGHTS' else regs.get(sem, regs.get(('BLENDWEIGHT', 0)))
+        if reg is None: continue   # declared by the pass but not read by this program
+        out.append((src, ATTRIB0 + reg))
+    return out
+
+
+def metal_params(params, res):
+    plan = buffer_plan(res)
+    p = json.loads(json.dumps(params, default=lambda b: b.hex()))
+    p['rest'] = params['rest']
+    for b in p['buffers']: b['bind'] = (b['bind'][0], plan[('t', b['bind'][1])])
+    for t in p['textures']: t['bind'] = tuple(t['bind']); t['sampler'] = tuple(t['sampler'])
+    for c in p['cbs']: c['bind'] = (c['bind'][0], plan[('cb', c['bind'][1])])
+    for u in p['uavs']: u['bind'] = tuple(u['bind']); u['extra'] = tuple(u['extra'])
+    for b in p['buffers']: b['extra'] = tuple(b['extra'])
+    return blob.write_params(p)
+
+
+COMPUTE_MAGIC = 0xdeadcafe
+COMPUTE_FUNC = 'computeMain'   # GfxDeviceMetal::CreateComputeProgram 0xc22ea4 asks for this name
+TGSM = re.compile(r', threadgroup uint \*(g\d+) \[\[threadgroup\(\d+\)\]\]')
+
+
+def compute_code(src, threads, fast=False):
+    """payload as GfxDeviceMetal::CreateComputeProgram 0xc22c14 reads it: magic, version 2, source offset,
+    thread group x/y/z (u16), flags (u16): bit 0 skips the buffer upgrade pass, bit 2 turns fast math off."""
+    x, y, z = threads
+    return struct.pack('<IIIHHHH', COMPUTE_MAGIC, 2, 20, x, y, z, 1 | (0 if fast else 4)) + src.encode() + b'\0'
+
+
+def translate_compute(code, u):
+    """one D3D11 compute variant -> (MSL, Metal bind points by resource kind, thread group size)"""
+    try:
+        text, bind = dxbc.rewrite(code, COMPUTE_FUNC)
+    except dxbc.Bad as e:
+        raise Unsupported(str(e))
+    if bind.get('lens', -1) >= 0: raise Unsupported('buffer length table')
+    cbs = [c['bindPoint'] for c in u['cbs']]
+    base = max(cbs, default=-1) + 1
+    tin = sorted(b['bindPoint'] for b in u['inBuffers'])
+    uout = sorted(b['bindPoint'] for b in u['outBuffers'] if b['texDimension'] == -1)
+    bufs = {('t', k): base + i for i, k in enumerate(tin)}
+    bufs.update({('u', k): base + len(tin) + i for i, k in enumerate(uout)})
+    tex = [t['bindPoint'] for t in u['textures']]
+    tbase = max(tex, default=-1) + 1
+    utex = {k: tbase + i for i, k in enumerate(sorted(b['bindPoint'] for b in u['outBuffers'] if b['texDimension'] != -1))}
+    if bufs and max(bufs.values()) > 30: raise Unsupported('more than 31 buffer slots')
+    used = Counter()
+
+    def slot(m):
+        pre, r, k, space, _, post = m.groups(); k = int(k)
+        if r in ('cb', 's') or (r == 't' and space == 'texture'): new = k
+        elif space == 'buffer':
+            if (r, k) not in bufs: raise Unsupported(f'{r}{k} buffer has no serialized parameter')
+            new = bufs[(r, k)]
+        elif r == 'u' and space == 'texture':
+            if k not in utex: raise Unsupported(f'u{k} texture has no serialized parameter')
+            new = utex[k]
+        else: raise Unsupported(f'{r}{k} in {space}')
+        used[(space, new)] += 1
+        return f'{pre}{new}{post}'
+    text = ARG.sub(slot, text)
+    if any(n > 1 for n in used.values()): raise Unsupported('two resources on one slot')
+    glob = []
+    for s in u['builtinSamplers']:
+        k = s['bindPoint']; decl = f'sampler s{k} [[sampler({k})]]'
+        if decl not in text: continue
+        text = text.replace(', ' + decl, '').replace(decl + ', ', '').replace(decl, '')
+        glob.append(f'constexpr sampler s{k}({inline_sampler(s["sampler"])});')
+    # thread group memory as arrays in the kernel, as Unity's own kernels declare it (the player sets no lengths)
+    sizes = dict(zip([m for m in TGSM.findall(text)], bind['tgsm']))
+    text = TGSM.sub('', text)
+    if sizes:
+        at = text.index('{\n', text.index(f'kernel void {COMPUTE_FUNC}(')) + 2
+        text = text[:at] + ''.join(f'    threadgroup uint {n}[{b // 4}];\n' for n, b in sizes.items()) + text[at:]
+    if glob:
+        at = text.index('using namespace metal;\n') + len('using namespace metal;\n')
+        text = text[:at] + '\n'.join(glob) + '\n' + text[at:]
+    threads = bind['threads'] or list(u['threadGroupSize'])
+    if list(threads) != list(u['threadGroupSize']): raise Unsupported('thread group size differs from the serialized one')
+    points = dict(cbs=cbs, inBuffers={k: bufs[('t', k)] for k in tin}, outBuffers={k: bufs[('u', k)] for k in uout},
+                  outTextures=utex)
+    return text, points, threads
+
+
+def stage_common(prog, params_at):
+    """A pass-wide buffer and a pass-wide constant buffer on the same register meet in Metal's one buffer space.
+    Move the buffer to a slot no program of the stage uses. This rewrites the common parameters, so the D3D11
+    programs of such a pass would bind that buffer at the new slot: the converted files are for the Metal player."""
+    cp = prog['m_CommonParameters']
+    clash = {b['m_Binding']['m_Slot'] for b in cp['m_BufferParams']} & {c['m_Binding']['m_Slot'] for c in cp['m_ConstantBufferBindings']}
+    if not clash: return 0
+    used = {c['m_Binding']['m_Slot'] for c in cp['m_ConstantBufferBindings']} | {b['m_Binding']['m_Slot'] for b in cp['m_BufferParams']}
+    for grp, pbi in zip(prog['m_PlayerSubPrograms'], prog['m_ParameterBlobIndices']):
+        for e, pb in zip(grp, pbi):
+            if e['m_GpuProgramType'] in D3D_VS + D3D_PS:
+                used |= {c['bind'][1] for c in params_at(pb)['cbs']}
+    free = (n for n in range(31) if n not in used)
+    remap = {}
+    for b in cp['m_BufferParams']:
+        if b['m_Binding']['m_Slot'] in clash:
+            new = next(free); remap[new] = b['m_Binding']['m_Slot']; b['m_Binding']['m_Slot'] = new
+    cp['_d3d_slot'] = remap   # Metal slot -> D3D register, read by merged(); removed before saving
+    return len(remap)
+
+
+def fnv(b):
+    h = 0xcbf29ce484222325
+    for x in b: h = (h ^ x) * 0x100000001b3 & 2**64 - 1
+    return h
+
+
+class Converter:
+    def __init__(s, used=None, log=None):
+        s.cache = {}; s.stats = Counter(); s.used = used; s.fail = Counter(); s.log = log; s.pairs = []
+
+    def program(s, code_rec, params, common, kind):
+        """one D3D11 program record -> Metal program record bytes"""
+        g = blob.read_program(code_rec)
+        at = g['code'].find(b'DXBC'); code = g['code'][at:]
+        res = merged(params, common)
+        key = (hashlib.sha256(code).hexdigest(), json.dumps(res, sort_keys=True, default=str))
+        if key not in s.cache:
+            try:
+                text, bind, flags = translate(code, kind, res)
+                s.cache[key] = (text, flags, None)
+            except Unsupported as e:
+                s.cache[key] = (None, None, str(e))
+            except Exception as e:   # a translator crash is a failure of this program only
+                s.cache[key] = (None, None, f'{type(e).__name__}: {e}')
+        text, flags, why = s.cache[key]
+        digest = key[0]
+        if why:
+            s.fail[why.split(':')[0][:60]] += 1; raise Unsupported(why)
+        m = dict(g, type=METAL_VS if kind == 'vs' else METAL_FS, code=blob.metal_code(text, FUNC, flags))
+        if kind == 'vs': m['channels'] = vertex_channels(g['channels'], dxbc.Shader(code).isgn)
+        return blob.write_program(m), digest
+
+    def shader(s, t):
+        """add platform 14 to one Shader typetree, in place; returns True when anything was added"""
+        if 4 not in t['platforms'] or 14 in t['platforms']: return False
+        from census import segments, containers
+        import lz4.block
+        pi = t['platforms'].index(4)
+        segs = list(segments(t, pi)); recs = blob.records(segs[0])
+        raw = lambda i: segs[recs[i][2]][recs[i][0]:recs[i][0] + recs[i][1]]
+        out, index = [], {}
+        def put(b):
+            if b not in index: index[b] = len(out); out.append(b)
+            return index[b]
+        name = t['m_ParsedForm']['m_Name']
+        for si, ss in enumerate(t['m_ParsedForm']['m_SubShaders']):
+            for pi_, ps in enumerate(ss['m_Passes']):
+                for stage, prog in ps.items():
+                    if not stage.startswith('prog') or not isinstance(prog, dict) or 'm_PlayerSubPrograms' not in prog: continue
+                    if prog['m_SubPrograms']: s.stats['legacy subprogram list'] += 1
+                    stage_common(prog, lambda i: blob.read_params(raw(i)))
+                    for gi, (grp, pbi) in enumerate(zip(prog['m_PlayerSubPrograms'], prog['m_ParameterBlobIndices'])):
+                        new, newp = [], []
+                        for e, pb in zip(grp, pbi):
+                            ty = e['m_GpuProgramType']
+                            if ty not in D3D_VS + D3D_PS:
+                                if 19 <= ty <= 22: s.stats['d3d11 geometry/tessellation'] += 1
+                                continue
+                            kind = 'vs' if ty in D3D_VS else 'ps'
+                            s.stats['d3d11 ' + kind] += 1
+                            params = blob.read_params(raw(pb))
+                            try:
+                                rec, digest = s.program(raw(e['m_BlobIndex']), params, prog['m_CommonParameters'], kind)
+                                mp = metal_params(params, merged(params, prog['m_CommonParameters']))
+                            except Unsupported:
+                                s.stats['failed ' + kind] += 1; continue
+                            s.stats['metal ' + kind] += 1
+                            ne = dict(e); ne['m_GpuProgramType'] = METAL_VS if kind == 'vs' else METAL_FS
+                            ne['m_BlobIndex'] = put(rec); new.append(ne); newp.append(put(mp))
+                            if s.used is not None and fnv(next(containers(raw(e['m_BlobIndex'])))[0]) in s.used:
+                                s.stats['used ' + kind + ' converted'] += 1
+                        grp.extend(new); pbi.extend(newp)
+                    prog['m_CommonParameters'].pop('_d3d_slot', None)
+        if not out: return False
+        table = struct.pack('<I', len(out)); off = 4 + 12 * len(out); body = bytearray()
+        for b in out:
+            table += struct.pack('<III', off + len(body), len(b), 0); body += b
+            body += b'\0' * (-len(body) & 3)
+        seg = bytes(table) + bytes(body)
+        # record offsets are relative to segment 0 start: table then records
+        comp = lz4.block.compress(seg, mode='high_compression', store_size=False)
+        blobb = bytes(t['compressedBlob'])
+        t['platforms'].append(14)
+        t['offsets'].append([len(blobb)]); t['compressedLengths'].append([len(comp)]); t['decompressedLengths'].append([len(seg)])
+        t['compressedBlob'] = list(blobb + comp) if isinstance(t['compressedBlob'], list) else blobb + comp
+        for key in ('stageCounts',):
+            if key in t and len(t[key]) == len(t['platforms']) - 1: t[key].append(t[key][pi])
+        return True
+
+    def compute(s, t):
+        """add a Metal (renderer 16) copy of every D3D11 (renderer 2) variant of one ComputeShader, in place"""
+        rs = [v['targetRenderer'] for v in t['variants']]
+        if 2 not in rs or 16 in rs: return False
+        import copy
+        added = []
+        for v in t['variants']:
+            if v['targetRenderer'] != 2: continue
+            nv = copy.deepcopy(v); nv['targetRenderer'] = 16; ok = True
+            for k in nv['kernels']:
+                for u in k['uniqueVariants']:
+                    s.stats['d3d11 cs'] += 1
+                    code = bytes(u['code']); key = hashlib.sha256(code).hexdigest()
+                    try:
+                        if key not in s.cache: s.cache[key] = translate_compute(code, u)
+                        text, points, threads = s.cache[key]
+                    except Unsupported as e:
+                        s.cache[key] = None; s.fail['cs ' + str(e)[:60]] += 1; ok = False; continue
+                    except Exception as e:
+                        s.fail['cs ' + type(e).__name__] += 1; ok = False; continue
+                    if s.cache[key] is None: ok = False; continue
+                    for b in u['inBuffers']: b['bindPoint'] = points['inBuffers'][b['bindPoint']]
+                    for b in u['outBuffers']:
+                        b['bindPoint'] = (points['outBuffers'] if b['texDimension'] == -1 else points['outTextures'])[b['bindPoint']]
+                    new = compute_code(text, threads)
+                    u['code'] = list(new) if isinstance(u['code'], list) else new
+                    s.stats['metal cs'] += 1
+            if ok: added.append(nv)
+            else: s.stats['compute variants left out'] += 1
+        t['variants'].extend(added)
+        return bool(added)
+
+
+def learned(path):
+    """FNV-1a 64 of each DXBC the native port actually created (its learn folder names them kind_<fnv>)"""
+    return {int(f.split('_')[1].split('.')[0], 16) for f in os.listdir(path) if f.endswith('.dxbc')}
+
+
+def convert(data, out, used=None, files=None):
+    import UnityPy
+    from census import input_files
+    conv = Converter(learned(used) if used else None)
+    out.mkdir(parents=True, exist_ok=True)
+    report = {}
+    for path in input_files(data):
+        rel = path.relative_to(data)
+        if files and str(rel) not in files: continue
+        env = UnityPy.load(str(path)); changed = 0
+        for obj in env.objects:
+            if obj.type.name not in ('Shader', 'ComputeShader'): continue
+            t = obj.read_typetree()
+            if (conv.shader if obj.type.name == 'Shader' else conv.compute)(t):
+                obj.save_typetree(t); changed += 1
+        report[str(rel)] = changed
+        if changed:
+            dst = out / rel; dst.parent.mkdir(parents=True, exist_ok=True)
+            data_bytes = env.file.save()
+            dst.write_bytes(data_bytes)
+        print(rel, changed, dict(conv.stats), flush=True)
+    return conv, report
+
+
+if __name__ == '__main__':
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest='cmd', required=True)
+    c = sub.add_parser('convert'); c.add_argument('data', type=Path); c.add_argument('out', type=Path)
+    c.add_argument('--used', type=Path); c.add_argument('--files', nargs='*')
+    o = sub.add_parser('one'); o.add_argument('dxbc', type=Path); o.add_argument('out', type=Path)
+    a = ap.parse_args()
+    if a.cmd == 'one':
+        b = a.dxbc.read_bytes(); kind = dxbc.Shader(b).kind
+        text, bind, flags = translate(b, kind, dict(cbs={}, common_cbs=set(), tex={}, bufs=set(), common_bufs=set(), common_buf_slot={}, uavs=set(), inline={}))
+        a.out.write_text(text)
+    else:
+        conv, report = convert(a.data, a.out, a.used, a.files)
+        summary = dict(stats=dict(conv.stats), failures=dict(conv.fail.most_common()), files=report)
+        (a.out.parent / 'convert-report.json').write_text(json.dumps(summary, indent=1))
+        print(json.dumps(summary['stats']), json.dumps(summary['failures'])[:2000])
