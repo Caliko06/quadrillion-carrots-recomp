@@ -7,6 +7,8 @@
 #
 # env  CARROTS_BUILD   runtime + prefix to test         (default build/fex)
 #      CARROTS_GAME    game directory                   (default game/)
+#      CARROTS_RUNTIME Wine runtime to run              (default $CARROTS_BUILD/runtime/install)
+#      CARROTS_PREFIX  prefix to clone                  (default $CARROTS_BUILD/prefix)
 #      CARROTS_SHIM    dylib(s) to inject, ':' list     (default $CARROTS_BUILD/dxmt/shim.dylib)
 #      CARROTS_SAVE    dir holding Game/ and Platform/  (default: the play save)
 #      CARROTS_PERF=0  no frame instrumentation
@@ -26,7 +28,7 @@ case "$LABEL" in ""|*/*|*..*|.*) echo "bad label"; exit 1 ;; esac
 B="${CARROTS_BUILD:-$ROOT/build/fex}"
 GAME="${CARROTS_GAME:-$ROOT/game}"
 SHIM="${CARROTS_SHIM:-$B/dxmt/shim.dylib}"
-R="$B/runtime/install"
+R="${CARROTS_RUNTIME:-$B/runtime/install}"
 RUN="$ROOT/build/testruns/$LABEL"
 T="$ROOT/build/tools"
 mkdir -p "$T" "$ROOT/build/testruns"
@@ -51,7 +53,7 @@ done
   -framework Metal -framework QuartzCore -framework Foundation -o "$T/perf.dylib" "$ROOT/armhost/tools/perf.m"
 
 rm -rf "$RUN"; mkdir -p "$RUN"
-cp -cR "$B/prefix" "$RUN/prefix"
+cp -cR "${CARROTS_PREFIX:-$B/prefix}" "$RUN/prefix"
 SAVE="$(ls -d "$RUN"/prefix/drive_c/users/*/AppData/LocalLow/"OWN IT SOLUTIONS/Quadrillion Carrots")"
 if [ -n "${CARROTS_SAVE:-}" ]; then
   rm -rf "$SAVE/Game" "$SAVE/Platform" "$SAVE.recovery"
