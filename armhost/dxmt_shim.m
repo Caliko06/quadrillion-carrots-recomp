@@ -82,9 +82,45 @@ static OSStatus muted_set(AudioUnit u, AudioUnitParameterID p, AudioUnitScope s,
                           AudioUnitParameterValue v, UInt32 f) {
     return AudioUnitSetParameter(u, p, s, el, p == kHALOutputParam_Volume && getenv("CARROTS_MUTE") ? 0 : v, f);
 }
+/* DXMT marks every typeless D3D texture MTLTextureUsagePixelFormatView (only Metal's validation layer needs it
+ * for same-size formats). On Apple GPUs that flag turns off lossless compression, and Unity allocates its render
+ * targets typeless: on an M4 a 4K full-screen pass costs 0.65 ms with the flag and 0.16 ms without it
+ * (armhost/perf/tilebench.m). Views of another format still read back identical (armhost/perf/viewtest.m).
+ * Depth and R32F (the depth copy) keep the flag: with every target compressed, SSAO went from 7.4 to 10.5 ms. */
+static void compress_targets(id<MTLDevice> dev) {
+    static dispatch_once_t once;
+    if (!dev) return;
+    dispatch_once(&once, ^{
+        static id (*real)(id, SEL, MTLTextureDescriptor *);
+        SEL sel = @selector(newTextureWithDescriptor:);
+        Class c = object_getClass(dev);
+        Method m = class_getInstanceMethod(c, sel);
+        real = (void *)method_getImplementation(m);
+        class_replaceMethod(c, sel, imp_implementationWithBlock(^id(id d, MTLTextureDescriptor *t) {
+            BOOL scattered = t.pixelFormat == MTLPixelFormatR32Uint || t.pixelFormat == MTLPixelFormatR32Float ||
+                             t.pixelFormat >= MTLPixelFormatDepth16Unorm;
+            if ((t.usage & MTLTextureUsageRenderTarget) && !(t.usage & MTLTextureUsageShaderWrite) && !scattered)
+                t.usage &= ~MTLTextureUsagePixelFormatView;
+            return real(d, sel, t);
+        }), method_getTypeEncoding(m));
+    });
+}
+static NSArray<id<MTLDevice>> *copy_devices(void) {
+    NSArray *all = MTLCopyAllDevices();
+    compress_targets(all.firstObject);
+    return all;
+}
+static id<MTLDevice> default_device(void) {
+    id<MTLDevice> d = MTLCreateSystemDefaultDevice();
+    compress_targets(d);
+    return d;
+}
+
 __attribute__((used, section("__DATA,__interpose"))) static const struct { const void *mine, *theirs; }
 interpose[] = { { (const void *)muted_start, (const void *)AudioOutputUnitStart },
-                { (const void *)muted_set, (const void *)AudioUnitSetParameter } };
+                { (const void *)muted_set, (const void *)AudioUnitSetParameter },
+                { (const void *)copy_devices, (const void *)MTLCopyAllDevices },
+                { (const void *)default_device, (const void *)MTLCreateSystemDefaultDevice } };
 
 /* In Retina mode Wine's -handleMouseMove: multiplies relative motion by 2 (its static retina_on).
  * Windows gives games motion that does not depend on pixel density, so the camera would turn twice
