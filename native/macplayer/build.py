@@ -26,7 +26,7 @@ if not app.exists():
     run('cp','-c',out/'stock/Resources/unity default resources',out/'resources.tmp')
     (out/'resources.tmp').replace(data/'Resources/unity default resources')
 run(root/'build/shaders/venv/bin/python',here/'metal.py',*sys.argv[1:])
-run(sys.executable,here/'picture.py',data,'100','fsr')   # full resolution, as the original
+run(sys.executable,here/'picture.py',data,'50','fsr')   # 60 fps on a base M4 at 4K (32 at 100); the interface stays at full resolution and the game's Render Scale option raises it
 guest.mkdir(exist_ok=True)
 for name in ['GameAssembly.dll','baselib.dll']:
     clone(root/'game'/name,guest/name)

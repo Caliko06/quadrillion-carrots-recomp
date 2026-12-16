@@ -1,0 +1,10 @@
+scene 2
+continue
+wait 4
+look 300 0 0.5
+down 13
+wait 2
+up 13
+shot quick
+wait 1
+quit
