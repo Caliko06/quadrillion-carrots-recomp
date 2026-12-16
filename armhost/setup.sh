@@ -22,6 +22,7 @@ cp "$D/aarch64-unix/winemetal.so" "$W/aarch64-unix/"
 clang -arch arm64 -dynamiclib -Wno-deprecated-declarations -o "$B/dxmt/shim.dylib" \
   "$ROOT/armhost/dxmt_shim.m" -framework Cocoa -framework Metal -framework QuartzCore
 ln -sf /opt/homebrew/lib/libfreetype.6.dylib "$B/dylibs/"   # optional: Wine dialog fonts
+python3 "$ROOT/armhost/patch_ntdll.py" "$B"   # x64 syscall stubs read an unmapped KUSER_SHARED_DATA
 run() { FEX_BUILD="$B" "$ROOT/armhost/run.sh" --wine "$@"; }
 run wineboot -i
 run reg add 'HKLM\Software\Microsoft\Wow64\amd64' /ve /d libarm64ecfex.dll /f
