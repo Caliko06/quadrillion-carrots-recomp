@@ -35,30 +35,53 @@ typedef struct {const char *name; Thunk call; int narrow;} Entry;
 #else
 static const Entry signatures[]={{NULL,NULL,0}};
 #endif
-typedef struct {U fn; const char *name; Thunk call; signed char note; unsigned char bytes;} Callback;   // note: argument to record, -1 none; bytes: which arguments are bools or bytes
+typedef U (*Native)(U,U,U,U,U,U,U,U);
+static void raw8(cpu_t *c,U fn){
+    c->r[0]=((Native)fn)(a64_slot(c,0),a64_slot(c,1),a64_slot(c,2),a64_slot(c,3),a64_slot(c,4),a64_slot(c,5),a64_slot(c,6),a64_slot(c,7));
+}
+static void raw_frame(cpu_t *c,U fn){
+    U r=((Native)fn)(a64_slot(c,0),a64_slot(c,1),a64_slot(c,2),a64_slot(c,3),a64_slot(c,4),a64_slot(c,5),a64_slot(c,6),a64_slot(c,7));
+    c->r[0]=r; sample_frames(r);
+}
+typedef struct {U fn; const char *name; Thunk call; const char *record_name; signed char note; unsigned char record_kind,bytes,typed;}
+    Callback;   // note: argument to record, -1 none; record_kind: 1 slot0 float, 2 zero, 3 SetActive bool slot1, 4 int32 note; bytes: which arguments are bools or bytes
 static Callback slots[16384];
 static unsigned used;
+#define SIG_HASH 4096
+static const Entry *sig_hash[SIG_HASH];
+static pthread_once_t sig_once=PTHREAD_ONCE_INIT;
+static unsigned name_hash(const char *s){unsigned h=2166136261u; while(*s) h=(h^(unsigned char)*s++)*16777619u; return h;}
+static void sig_build(void){
+    for(const Entry *e=signatures;e->name;e++){ unsigned i=name_hash(e->name)&(SIG_HASH-1); while(sig_hash[i]) i=(i+1)&(SIG_HASH-1); sig_hash[i]=e; }
+}
+static const Entry *sig_find(const char *name){
+    pthread_once(&sig_once,sig_build);
+    unsigned i=name_hash(name)&(SIG_HASH-1);
+    for(;;){ const Entry *e=sig_hash[i]; if(!e || !strcmp(e->name,name)) return e; i=(i+1)&(SIG_HASH-1); }
+}
 static U callback(U fn,const char *name){
     if(!fn) return 0;
     unsigned k=__atomic_fetch_add(&used,1,__ATOMIC_RELAXED);
     if(k>=16384) abort();
-    slots[k]=(Callback){fn,strdup(name)}; slots[k].note=-1;
+    Callback *s=&slots[k]; *s=(Callback){fn,strdup(name)}; s->note=-1;
     static const struct {const char *name; int arg;} noted[]={{"GameObject::SetActive_Injected",1},{"Time::set_timeScale",8},{"Cursor::set_lockState",0},
         {"AudioSource::Play_Injected",7},{"AudioSource::PlayHelper_Injected",7},{"AudioSource::PlayOneShotHelper_Injected",7},{"Animator::SetTriggerID_Injected",1},
         {"Animator::SetTriggerString_Injected",7},{"Animator::Play_Injected",1},{"Animator::CrossFadeInFixedTime_Injected",1},{"ParticleSystem::Play_Injected",7},
         {"ParticleSystem::Emit_Internal_Injected",1},{"SceneManagerAPIInternal::LoadSceneAsyncNameIndexInternal_Injected",1},{"Application::Quit",7}};
-    for(unsigned i=0;i<sizeof noted/sizeof *noted;i++){ size_t a=strlen(name),b=strlen(noted[i].name); if(a>b && name[a-b-1]=='.' && !strcmp(name+a-b,noted[i].name)) slots[k].note=noted[i].arg; }
-    for(const Entry *e=signatures;e->name;e++){
-        if(!strcmp(name,e->name)){const char *mode=getenv("MAC_NARROW"); if(!e->narrow || (mode && !strcmp(mode,"typed"))) slots[k].call=e->call; else if(!mode || strcmp(mode,"0")) slots[k].bytes=e->narrow>>1; break;}
-    }
-    return (U)&slots[k];
+    const char *full=s->name; size_t a=strlen(full);
+    const char *dot=strrchr(full,'.'); const char *shortname=dot?dot+1:full;
+    for(unsigned i=0;i<sizeof noted/sizeof *noted;i++){ size_t b=strlen(noted[i].name); if(a>b && full[a-b-1]=='.' && !strcmp(full+a-b,noted[i].name)){ s->note=noted[i].arg; s->record_name=shortname; break; } }
+    if(s->record_name) s->record_kind=s->note==8?1:s->note==7?2:!strcmp(shortname,"GameObject::SetActive_Injected")?3:4;
+    const Entry *e=sig_find(name);
+    if(e){ const char *mode=getenv("MAC_NARROW"); if(!e->narrow || (mode && !strcmp(mode,"typed"))){ s->call=e->call; s->typed=1; } else if(!mode || strcmp(mode,"0")) s->bytes=e->narrow>>1; }
+    if(!s->call && !s->bytes) s->call=fn==frame_count?raw_frame:raw8;
+    return (U)s;
 }
 // for callbacks handed over again and again (Resources.UnloadUnusedAssets passes two each time): one slot per function
 static U callback_once(U fn,const char *name){
-    for(unsigned k=used;k--;) if(slots[k].fn==fn && !slots[k].call) return (U)&slots[k];
+    for(unsigned k=used;k--;) if(slots[k].fn==fn && !slots[k].typed) return (U)&slots[k];
     return callback(fn,name);
 }
-typedef U (*Native)(U,U,U,U,U,U,U,U);
 extern U guarded_call(void *,void *,U *);
 extern void raise_managed(U,U) __attribute__((noreturn));
 static __thread int entering;
@@ -78,14 +101,23 @@ void call_native(void *cpu,void *slot){
     cpu_t *c=cpu;
     Callback *cb=slot;
     if(trace) fprintf(stderr,"< %s %llx %llx\n",cb->name,a64_slot(c,0),a64_slot(c,1));
-    if(cb->note>=0 && record){ const char *n=strrchr(cb->name,'.'); int a=cb->note;   // 7: no value, 8: the first float
-        record(n+1,a==8?fp(c,0).f:a==7?0:!strcmp(n+1,"GameObject::SetActive_Injected")?(uint8_t)a64_slot(c,1):(float)(int32_t)a64_slot(c,a)); }
-    if(cb->call){cb->call(c,cb->fn);return;}
-    U a[8]; for(int i=0;i<8;i++) a[i]=a64_slot(c,i);
-    // Windows code leaves garbage above a bool or a byte; ARM64 code expects it extended, and took such a `false` for `true`.
-    for(int i=0,m=cb->bytes;m;i++,m>>=1) if(m&1){ if(!(a[i]&0xff) && (uint32_t)a[i]) garbage(cb->name); a[i]&=0xff; }
-    c->r[0]=((Native)cb->fn)(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7]);
-    if(cb->fn==frame_count) sample_frames(c->r[0]);
+    if(cb->record_name && record){
+        float v=0;
+        switch(cb->record_kind){
+            case 1: v=fp(c,0).f; break;
+            case 3: v=(uint8_t)a64_slot(c,1); break;
+            case 4: v=(float)(int32_t)a64_slot(c,cb->note); break;
+            default: break;   // 2: no value
+        }
+        record(cb->record_name,v);
+    }
+    if(cb->bytes){ U a[8]; for(int i=0;i<8;i++) a[i]=a64_slot(c,i);
+        // Windows code leaves garbage above a bool or a byte; ARM64 code expects it extended, and took such a `false` for `true`.
+        for(int i=0,m=cb->bytes;m;i++,m>>=1) if(m&1){ if(!(a[i]&0xff) && (uint32_t)a[i]) garbage(cb->name); a[i]&=0xff; }
+        c->r[0]=((Native)cb->fn)(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7]);
+        return;
+    }
+    cb->call(c,cb->fn);
 }
 static int windows_player(void){return 2;}   // RuntimePlatform.WindowsPlayer
 // the game looks for the saved pipelines of its own platform, and only the Mac ones are usable here
@@ -94,39 +126,61 @@ static U invoke(const char *name,U rva,U *args){
     static pthread_once_t once=PTHREAD_ONCE_INIT;
     pthread_once(&once,start);
     if(trace) fprintf(stderr,"> %s %llx %llx\n",name,args[0],args[1]);
-    if(!strcmp(name,"add_internal_call")){
-        if(trace) fprintf(stderr,"+ %s\n",(char *)args[0]);
-        watch((char *)args[0],args[1]);
-        // The game is the Windows build and branches on this: on any other system it opens the pause menu when it loses the
-        // focus, reports another device type and picks other button prompts. What depends on the GPU asks for Metal instead.
-        // Only with MAC_WINPLATFORM=1: not proven in a running game yet.
-        if(!strcmp((char *)args[0],"UnityEngine.Application::get_platform") && getenv("MAC_WINPLATFORM")) args[1]=(U)windows_player;
-        if(!strcmp((char *)args[0],"UnityEngine.Rendering.GraphicsStateCollection::get_runtimePlatform_Injected") && getenv("MAC_WINPLATFORM")){
-            collection_platform=(void *)args[1]; args[1]=(U)windows_collection;
+    switch(name[0]){
+    case 'a':
+        if(!strcmp(name,"add_internal_call")){
+            if(trace) fprintf(stderr,"+ %s\n",(char *)args[0]);
+            watch((char *)args[0],args[1]);
+            // The game is the Windows build and branches on this: on any other system it opens the pause menu when it loses the
+            // focus, reports another device type and picks other button prompts. What depends on the GPU asks for Metal instead.
+            // Only with MAC_WINPLATFORM=1: not proven in a running game yet.
+            if(!strcmp((char *)args[0],"UnityEngine.Application::get_platform") && getenv("MAC_WINPLATFORM")) args[1]=(U)windows_player;
+            if(!strcmp((char *)args[0],"UnityEngine.Rendering.GraphicsStateCollection::get_runtimePlatform_Injected") && getenv("MAC_WINPLATFORM")){
+                collection_platform=(void *)args[1]; args[1]=(U)windows_collection;
+            }
+            args[1]=callback(args[1],(char *)args[0]);
         }
-        args[1]=callback(args[1],(char *)args[0]);
-    } else if(!strcmp(name,"set_data_dir")){
-        fprintf(stderr,"data dir %s\n",(char *)args[0]);
-        args[0]=(U)"C:\\daisy\\Quadrillion_Carrots_Data\\il2cpp_data";
-    } else if(!strcmp(name,"set_find_plugin_callback")){
-        // Windows plugins are resolved by DAISY.
-        return 0;
-    } else if(!strcmp(name,"register_log_callback") || !strcmp(name,"override_stack_backtrace")){
-        args[0]=callback(args[0],name);
-    } else if(!strcmp(name,"set_memory_callbacks")){
-        static U mem[7];
-        for(int i=0;i<7;i++) mem[i]=callback(((U *)args[0])[i],name);
-        args[0]=(U)mem;
-    }
+        break;
+    case 's':
+        if(!strcmp(name,"set_data_dir")){
+            fprintf(stderr,"data dir %s\n",(char *)args[0]);
+            args[0]=(U)"C:\\daisy\\Quadrillion_Carrots_Data\\il2cpp_data";
+        } else if(!strcmp(name,"set_find_plugin_callback")){
+            // Windows plugins are resolved by DAISY.
+            return 0;
+        } else if(!strcmp(name,"set_memory_callbacks")){
+            static U mem[7];
+            for(int i=0;i<7;i++) mem[i]=callback(((U *)args[0])[i],name);
+            args[0]=(U)mem;
+        }
+        break;
+    case 'r':
+        if(!strcmp(name,"register_log_callback")) args[0]=callback(args[0],name);
+        else if(entering && !strcmp(name,"raise_exception")) raise_managed(args[0],m5_mod.base+rva);
+        break;
+    case 'o':
+        if(!strcmp(name,"override_stack_backtrace")) args[0]=callback(args[0],name);
+        break;
     // Every other function pointer the player passes in. Without this the lifted code jumps to native code and the
     // process ends ("w64: no code at ..."), e.g. the first time the game unloads unused assets.
-    static const struct {const char *name; int at[2];} pointers[]={
-        {"unity_liveness_allocate_struct",{2,4}},{"class_for_each",{0,-1}},{"debug_foreach_method",{0,-1}},
-        {"gc_foreach_heap",{0,-1}},{"gchandle_foreach_get_target",{0,-1}},{"current_thread_walk_frame_stack",{0,-1}},
-        {"thread_walk_frame_stack",{1,-1}}};
-    for(unsigned i=0;i<sizeof pointers/sizeof *pointers;i++) if(!strcmp(name,pointers[i].name))
-        for(int k=0;k<2;k++) if(pointers[i].at[k]>=0) args[pointers[i].at[k]]=callback_once(args[pointers[i].at[k]],name);
-    if(entering && !strcmp(name,"raise_exception")) raise_managed(args[0],m5_mod.base+rva);
+    case 'u':
+        if(!strcmp(name,"unity_liveness_allocate_struct")) args[2]=callback_once(args[2],name), args[4]=callback_once(args[4],name);
+        break;
+    case 'c':
+        if(!strcmp(name,"class_for_each")) args[0]=callback_once(args[0],name);
+        else if(!strcmp(name,"current_thread_walk_frame_stack")) args[0]=callback_once(args[0],name);
+        break;
+    case 'd':
+        if(!strcmp(name,"debug_foreach_method")) args[0]=callback_once(args[0],name);
+        break;
+    case 'g':
+        if(!strcmp(name,"gc_foreach_heap")) args[0]=callback_once(args[0],name);
+        else if(!strcmp(name,"gchandle_foreach_get_target")) args[0]=callback_once(args[0],name);
+        break;
+    case 't':
+        if(!strcmp(name,"thread_walk_frame_stack")) args[1]=callback_once(args[1],name);
+        break;
+    }
     U r=a64_call64(m5_mod.base+rva,8,args);
     if(trace) fprintf(stderr,"= %s %llx\n",name,r);
     return r;
