@@ -9,8 +9,8 @@ How the official macOS player binds a Metal program (UnityPlayer.dylib 6000.6.11
     blocks (0xc2faa4): resources bind by the serialized slots, not by reflection.
   - CreateRenderPipeline 0xc32b20 matches vertex channels to the function's vertexAttributes by index; the
     official channels use target 13 + attribute index.
-  - GetShaderGenerateFunctionConstants 0xc3061c sets function constant 1 to the colour output remap (one nibble
-    per target); flag 0x20 says the source reads it (CreateFunctionAndCache 0xc30bc4).
+  - GetShaderGenerateFunctionConstants 0xc3061c sets function constant 0 to the subpass input remap and 1 to the
+    colour output remap (one nibble per target); flag 0x20 says the source reads it (CreateFunctionAndCache 0xc30bc4).
 Translation is pe2mac/dxbc.py (DAISY, the native port's translator): constant buffers stay raw uint4 arrays, so
 their layout is the D3D11 layout the serialized parameter blocks already describe.
 Slots: constant buffers -> buffer(0..) without holes (buffer_plan); texture tN -> texture(N); sampler sN -> sampler(N), or a constexpr
@@ -30,7 +30,7 @@ FUNC = 'xlatMtlMain'
 D3D_VS, D3D_PS = (15, 16), (17, 18)
 METAL_VS, METAL_FS = 23, 24
 FLAGS = 0x25 | 0x80   # official 6000.6 programs carry 0x25 (bit 2: no buffer upgrade pass); 0x80: no fast math (0xc2ff54)
-FLAG_REMAP = 0x20     # source reads rp_output_remap_mask
+FLAG_REMAP = 0x20     # source reads rp_output_remap_mask or rp_input_remap_mask
 # Unity ShaderChannel -> D3D semantic (the D3D11 channel target is a fixed function of the source channel)
 CHANNEL_SEMANTIC = {0: ('POSITION', 0), 1: ('NORMAL', 0), 2: ('TANGENT', 0), 3: ('COLOR', 0),
                     **{4 + n: ('TEXCOORD', n) for n in range(8)}, 12: ('BLENDWEIGHTS', 0), 13: ('BLENDINDICES', 0)}
@@ -55,6 +55,13 @@ def inline_sampler(kind):
     return ','.join(out)
 
 
+FBINPUT = '_UnityFBInput'
+
+
+def fb_input(t):
+    return t['name'].startswith(FBINPUT) and not t['flags'] & 1   # a multisampled one stays a texture
+
+
 def merged(params, common):
     """resources one program sees: its parameter block plus the pass-wide common parameters"""
     cbs = {c['bind'][1]: c['name'] for c in params['cbs']}
@@ -70,9 +77,11 @@ def merged(params, common):
     uavs = {u['bind'][1] for u in params['uavs']} | {u['m_Binding']['m_Slot'] for u in common.get('m_UAVParams', [])}
     inl = {s['b']: s['c'] for s in params['samplers']}
     for s in common.get('m_Samplers', []): inl[s['m_Binding']['m_Slot']] = s['sampler']
+    # subpass inputs: D3D11 binds the attachment as a texture _UnityFBInput<n>; Metal reads it from tile memory instead
+    fb = {str(t['bind'][1]): int(t['name'][len(FBINPUT):]) for t in params['textures'] if fb_input(t)}
     common_cbs = {str(k): c['m_Binding']['m_Slot'] for k, c in common_cb.items()}   # D3D register -> Metal slot
     return dict(cbs=cbs, common_cbs=common_cbs, tex=tex, bufs=bufs, common_bufs=set(cbuf), common_buf_slot={str(d3d): metal for metal, d3d in cbuf.items()},
-                uavs=uavs, inline=inl)
+                uavs=uavs, inline=inl, fb=fb)
 
 
 def buffer_plan(res):
@@ -129,6 +138,17 @@ def translate(code, kind, res):
         text = text.replace(', ' + decl, '').replace(decl + ', ', '').replace(decl, '')
         glob.append(f'constexpr sampler s{k}({inline_sampler(kd)});')
     flags = FLAGS
+    ins = []
+    for k, n in sorted(res.get('fb', {}).items()):
+        text, hit = re.subn(rf'texture2d<(\w+)(?:, access::\w+)?> t{k} \[\[texture\({k}\)\]\]', rf'vec<\1, 4> fb{k} [[color(rp_input_remap_{n})]]', text)
+        if not hit: continue
+        text = re.sub(rf'\bt{k}\.read\((?:[^()]|\([^()]*\))*\)', f'fb{k}', text)
+        if re.search(rf'\bt{k}\b', text): raise Unsupported('subpass input used as a texture')
+        ins.append(n)
+    if ins:
+        glob.append('constant uint32_t rp_input_remap_mask [[ function_constant(0) ]];')
+        glob += [f'constant const uint rp_input_remap_{n} = (rp_input_remap_mask >> {4 * n}) & 0xF;' for n in sorted(set(ins))]
+        flags |= FLAG_REMAP
     if kind == 'ps':
         outs = sorted({int(n) for n in re.findall(r'\[\[color\((\d+)\)\]\]', text)})
         if outs:
@@ -159,6 +179,7 @@ def metal_params(params, res):
     p = json.loads(json.dumps(params, default=lambda b: b.hex()))
     p['rest'] = params['rest']
     for b in p['buffers']: b['bind'] = (b['bind'][0], plan[('t', b['bind'][1])])
+    p['textures'] = [t for t in p['textures'] if not fb_input(t)]
     for t in p['textures']: t['bind'] = tuple(t['bind']); t['sampler'] = tuple(t['sampler'])
     for c in p['cbs']: c['bind'] = (c['bind'][0], plan[('cb', c['bind'][1])])
     for u in p['uavs']: u['bind'] = tuple(u['bind']); u['extra'] = tuple(u['extra'])
