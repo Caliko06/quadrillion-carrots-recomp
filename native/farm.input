@@ -1,0 +1,4 @@
+# menu, Continue, farm: native/testrun.sh <label> 40 native/farm.input (screenshots in build/testruns/native-<label>)
+45 shot menu
+50 key 36
+92 shot game

@@ -1,8 +1,79 @@
 diff --git a/pe2mac/lift_a64.py b/pe2mac/lift_a64.py
-index 7533e9f..09ddebc 100644
+index 7533e9f..c70a6cb 100644
 --- a/pe2mac/lift_a64.py
 +++ b/pe2mac/lift_a64.py
-@@ -522,11 +522,11 @@ class Lifter:
+@@ -113,6 +113,20 @@ class MemPart:
+         self.size, self.mem = size, _Disp(op.mem, off)
+ 
+ 
++def _cmp(f): return f'{{ int d = {f}; c->r[0] = (uint32_t)((d > 0) - (d < 0)); }}'   # MSVC's -1, 0, 1 in eax
++# Windows x64: arguments in rcx (r[1]), rdx (r[2]), r8; result in rax (r[0]). Other volatile registers may hold anything.
++NATIVE_CRT = {
++    'memcpy': 'c->r[0] = (uint64_t)memmove((void *)c->r[1], (const void *)c->r[2], c->r[8]);',
++    'memmove': 'c->r[0] = (uint64_t)memmove((void *)c->r[1], (const void *)c->r[2], c->r[8]);',
++    'memset': 'c->r[0] = (uint64_t)memset((void *)c->r[1], (int)c->r[2], c->r[8]);',
++    'memcmp': _cmp('memcmp((const void *)c->r[1], (const void *)c->r[2], c->r[8])'),
++    'memchr': 'c->r[0] = (uint64_t)memchr((const void *)c->r[1], (int)c->r[2], c->r[8]);',
++    'strlen': 'c->r[0] = strlen((const char *)c->r[1]);',
++    'strcmp': _cmp('strcmp((const char *)c->r[1], (const char *)c->r[2])'),
++    'strncmp': _cmp('strncmp((const char *)c->r[1], (const char *)c->r[2], c->r[8])'),
++}
++
++
+ class Lifter:
+     def __init__(self, rw, bits=32):
+         self.rw, self.pe, self.bits = rw, rw.pe, bits
+@@ -173,6 +187,12 @@ class Lifter:
+         if self.order not in ORDER_POLICIES:
+             raise SystemExit(f'DAISY_A64_ORDER={self.order}: one of {", ".join(ORDER_POLICIES)}')
+         self.unaligned = os.environ.get('DAISY_A64_UNALIGNED', '1') != '0'
++        # DAISY_A64_CRT=<file of "guest-address name" lines>: C library functions linked into a module (64-bit)
++        self.natives = {}
++        if bits == 64 and os.environ.get('DAISY_A64_CRT'):
++            for ln in open(os.environ['DAISY_A64_CRT']):
++                a, n = ln.split()
++                if n in NATIVE_CRT: self.natives[int(a, 16)] = n
+         self.reg_index = {r: k for k, r in enumerate(self.gpr)}
+         # register names used by the implicit-operand instructions
+         a = self.gpr
+@@ -355,6 +375,18 @@ class Lifter:
+     def go_ind(self, target):
+         return [f'c->eip = {target};', self.SYNC, 'MUSTTAIL return a64_go(c);']
+ 
++    def ras_push(self, nxt):
++        """remember where this call comes back: its return can then jump there directly (64-bit; cpu_t ras)"""
++        if self.bits != 64 or nxt not in self.blocks: return []
++        return [f'{{ uint32_t k = (c->rasi + 1) & 31; c->rasi = k; c->ras[k].g = {self.gaddr(nxt)}; c->ras[k].h = {self.B(nxt)}; }}']
++
++    def ras_ret(self, t):
++        """a return to the address the matching call remembered: the same block a64_go would find, without the lookup.
++        Anything else (longjmp, an exception, a switched stack) falls through to a64_go"""
++        if self.bits != 64: return []
++        return [f'{{ uint32_t k = c->rasi; if (__builtin_expect(c->ras[k].g == {t}, 1)) {{ c->rasi = (k - 1) & 31; c->eip = {t};',
++                self.SYNC, 'MUSTTAIL return c->ras[k].h(c); } }']
++
+     def push(self, v):
+         W = self.W
+         return [f'{{ {self.T} pv = {v}; {self.SP} -= {W}; ST{8 * W}(M, {self.SP}, pv); }}']
+@@ -409,14 +441,14 @@ class Lifter:
+                 t = ops[0].imm - base
+                 if t not in self.rw.insns and t not in self.rw.import_targets:
+                     return self.trap(rva, 1), True
+-                return self.push(self.gaddr(nxt)) + self.goto(t), True
++                return self.push(self.gaddr(nxt)) + self.ras_push(nxt) + self.goto(t), True
+             if ops[0].type == X.X86_OP_MEM and ops[0].size in (6, 10):
+                 return self.trap(rva, 2), True
+             # the target is read before the stack pointer moves ("call [esp + 4]" reads the old one)
+-            return [f'{{ {self.T} t = {self.rd(ops[0], W)};'] + self.push(self.gaddr(nxt)) + self.go_ind('t') + ['}'], True
++            return [f'{{ {self.T} t = {self.rd(ops[0], W)};'] + self.push(self.gaddr(nxt)) + self.ras_push(nxt) + self.go_ind('t') + ['}'], True
+         if m == 'ret':
+             n = ops[0].imm if ops else 0
+-            return [f'{{ {self.T} t = LD{8 * W}(M, {SP}); {SP} += {W + n}u;'] + self.go_ind('t') + ['}'], True
++            return [f'{{ {self.T} t = LD{8 * W}(M, {SP}); {SP} += {W + n}u;'] + self.ras_ret('t') + self.go_ind('t') + ['}'], True
+         # capstone names a locked instruction "lock add" (and "xacquire lock add" with an HLE hint, which only
+         # hints): the handler is the plain one, which reads the prefix itself to make the access atomic
+         for pre in ('xacquire ', 'xrelease ', 'lock '):
+@@ -522,11 +554,11 @@ class Lifter:
          """the instruction's guest loads and stores in the order policy's form (the ordered helpers end in o, see
          x86cpu.h). Accesses through a raw pointer (string fast paths, x87 80-bit, 32-byte vectors, gathers) get a
          release fence before and an acquire fence after; locked instructions are already sequentially consistent."""
@@ -16,7 +87,7 @@ index 7533e9f..09ddebc 100644
                  ln = ln.replace(f'{n}(M, ', f'{n}o(M, ')
              out.append(ln)
          if not ends and any('MEM(' in ln for ln in out) and not any('__atomic' in ln for ln in out):
-@@ -1673,9 +1673,18 @@ class Lifter:
+@@ -1673,9 +1705,18 @@ class Lifter:
          for k in range(0, len(order), shard_blocks):
              path = os.path.join(outdir, f'{prefix}_{k // shard_blocks:03d}.c')
              files.append(path)
@@ -38,7 +109,7 @@ index 7533e9f..09ddebc 100644
          # the block map: every block start, sorted by guest address
          with open(os.path.join(outdir, f'{prefix}_map.c'), 'w') as f:
              if self.bits == 32:
-@@ -1684,16 +1693,33 @@ class Lifter:
+@@ -1684,16 +1725,33 @@ class Lifter:
                      f.write(f'    {{{r + pe.base:#x}u, 0, (uint64_t)(uintptr_t){self.B(r)}}},\n')
                  f.write(f'}};\nconst pe2_moddesc {prefix}_mod = {{{pe.base:#x}u, {len(order)}u, map, 0, 0}};\n')
              else:
@@ -77,7 +148,50 @@ index 7533e9f..09ddebc 100644
          self.stats = dict(blocks=len(order), instructions=len(ins), shards=len(files) - 1)
          return files
  
-@@ -2171,23 +2197,35 @@ class Slim64:
+@@ -1865,6 +1923,10 @@ class Lifter:
+             r = nxt
+ 
+     def block(self, start):
++        nat = self.natives.get(start + self.pe.base)
++        if nat:   # a C library copy inside the module: the Mac's own does the work, then the same pop of the return address
++            return (f'void {self.B(start)}(cpu_t *restrict c) {{\n    {NATIVE_CRT[nat]}\n'
++                    f'    c->eip = LD64(0, c->r[4]); c->r[4] += 8; MUSTTAIL return a64_go(c);\n}}\n\n')
+         ins = self.rw.insns
+         # the SSE registers live in locals for the block, like the general registers: in cpu_t every vector
+         # operation went through memory (a store and a reload between each step of a 64-bit integer op in SSE)
+@@ -1872,7 +1934,8 @@ class Lifter:
+         self.xloc, xw = (xr[0], xr[1]) if xr else ((), set())
+         xload = ' '.join(f'xmm_t a64x{x[3:]} = c->x[{x[3:]}];' for x in sorted(self.xloc))
+         xsync = ' '.join(f'c->x[{x[3:]}] = a64x{x[3:]};' for x in sorted(xw))
+-        self.SYNC, self.RELOAD = self.SYNC0 + (' ' + xsync if xsync else ''), self.RELOAD0 + (' ' + ' '.join(f'a64x{x[3:]} = c->x[{x[3:]}];' for x in sorted(self.xloc)) if self.xloc else '')
++        reload = self.RELOAD0 + (' ' + ' '.join(f'a64x{x[3:]} = c->x[{x[3:]}];' for x in sorted(self.xloc)) if self.xloc else '')
++        self.SYNC, self.RELOAD = '/*SYNC*/', '/*RELOAD*/'   # filled in once the block's writes are known (below)
+         out = [f'void {self.B(start)}(cpu_t *restrict c) {{', '    ' + self.LOAD + (' ' + xload if xload else '')]
+         rva = start
+         dirty = set()
+@@ -1918,8 +1981,20 @@ class Lifter:
+                 break
+             rva = nxt
+         out.append('}\n')
++        sync = self.sync_written('\n'.join(out[2:]), xsync)
+         self.SYNC, self.RELOAD, self.xloc, self.top = self.SYNC0, self.RELOAD0, (), None
+-        return '\n'.join(out) + '\n'
++        return ('\n'.join(out) + '\n').replace('/*SYNC*/', sync).replace('/*RELOAD*/', reload)
++
++    FLAGVARS = ('fop', 'fres', 'fa', 'fb', 'fcf')
++
++    def sync_written(self, body, xsync):
++        """the stores to cpu_t a block's exits need: only what its code assigns (or takes the address of). Writing every
++        register back cost a dozen stores per block, since clang may not drop them around the acquire/release accesses"""
++        names = '|'.join(list(self.gpr) + list(self.FLAGVARS))
++        got = re.finditer(rf'(?<![\w>.])({names})\s*(?:<<=|>>=|[-+*/%&|^]=|=(?!=)|\+\+|--)|(?:\+\+|--)\s*({names})(?![\w\[])|(?<![&\w])&\s*({names})(?![\w\[])', body)
++        w = {n for m in got for n in m.groups() if n}
++        st = [f'c->r[{k}] = {r};' for k, r in enumerate(self.gpr) if r in w] + [f'c->{f} = {f};' for f in self.FLAGVARS if f in w]
++        return ' '.join(st + ([xsync] if xsync else []))
+ 
+     # ---------- AVX, AVX2, FMA ----------
+     # A VEX instruction is its SSE twin given a separate first source (vaddps d, a, b is d = a; addps d, b) and, at 256
+@@ -2171,23 +2246,35 @@ class Slim64:
      (operands, op_str, ...) decodes them again when asked."""
      __slots__ = ('address', 'size', 'mnemonic', '_pre', '_d')
      _last = (None, None)
@@ -119,7 +233,7 @@ index 7533e9f..09ddebc 100644
  
  
  class Disc64:
-@@ -2290,6 +2328,10 @@ class Disc64:
+@@ -2290,6 +2377,10 @@ class Disc64:
              r += sz
          pe.base = base
  
@@ -130,7 +244,7 @@ index 7533e9f..09ddebc 100644
      def in_code(self, rva):
          return any(a <= rva < b for a, b in self.code)
  
-@@ -2297,6 +2339,25 @@ class Disc64:
+@@ -2297,6 +2388,25 @@ class Disc64:
  
      def decode(self, start, end=None):
          """recursive descent from start; with end, a linear sweep of [start, end) as well"""
@@ -156,7 +270,7 @@ index 7533e9f..09ddebc 100644
          work, img, base = [start], self.pe.img, self.pe.base
          while work:
              rva = work.pop()
-@@ -2469,8 +2530,12 @@ class Disc64:
+@@ -2469,8 +2579,12 @@ class Disc64:
              if self.in_code(t): seeds.append(t)
          self.entries.update(seeds)
          self.entries.update(b for b, _ in funcs)
@@ -169,7 +283,7 @@ index 7533e9f..09ddebc 100644
          # exception scopes (__C_specific_handler's table in each function's unwind data): the filter and the place
          # an __except continues are reached only through the table, so they are entries too
          for b, e, u in ([struct.unpack_from('<III', pe.img, pr + 12 * k) for k in range(psz // 12)] if pr else []):
-@@ -2625,7 +2690,10 @@ ATOMIC_RMW = {'add', 'sub', 'and', 'or', 'xor', 'adc', 'sbb', 'inc', 'dec', 'neg
+@@ -2625,7 +2739,10 @@ ATOMIC_RMW = {'add', 'sub', 'and', 'or', 'xor', 'adc', 'sbb', 'inc', 'dec', 'neg
                'xchg', 'cmpxchg', 'cmpxchg8b'}
  # memory order (Lifter.ordered): the policies, the guest access helpers that have an ordered form (name + "o"), and
  # instructions that touch memory capstone may not list as an operand
@@ -181,7 +295,7 @@ index 7533e9f..09ddebc 100644
  # precise mode (Lifter.kept): the guest load helpers, and their kept forms ("k", "ok" for the ordered ones). The empty
  # asm takes the loaded value as an input, so the load must happen even when nothing else reads the value; unlike a
  # volatile access it leaves the load free to be scheduled and merged with others that are used. The vector form goes
-@@ -2751,6 +2819,22 @@ _arith()
+@@ -2751,6 +2868,22 @@ _arith()
  
  
  
@@ -204,6 +318,42 @@ index 7533e9f..09ddebc 100644
  def lift(path, prefix, outdir, base=None):
      with open(path, 'rb') as f:
          b = f.read(4096)
+diff --git a/runtime/arm64/x86cpu.h b/runtime/arm64/x86cpu.h
+index b77275f..2c99796 100644
+--- a/runtime/arm64/x86cpu.h
++++ b/runtime/arm64/x86cpu.h
+@@ -47,6 +47,10 @@ typedef struct cpu {
+     xmm_t yh[NXMM];                /* upper halves of the ymm registers (AVX); x[] holds the lower halves */
+     volatile uint32_t *poll;       /* nonzero: a collector asks this thread to stop at its next safepoint (32-bit
+                                       Windows programs: runtime/k32_core.c SuspendThread, a64_safepoint) */
++#ifdef GUEST64
++    uint32_t rasi;                 /* predicted returns: each lifted call notes where it comes back (lift_a64.py ras_push) */
++    struct { uint64_t g; void (*h)(struct cpu *); } ras[32];
++#endif
+ } cpu_t;
+ 
+ enum { EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI };
+diff --git a/tests/arm64/certify.py b/tests/arm64/certify.py
+index d434652..74cdacb 100644
+--- a/tests/arm64/certify.py
++++ b/tests/arm64/certify.py
+@@ -35,6 +35,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
+ sys.path.insert(0, HERE)
+ import capstone  # noqa: E402
+ from pe2mac.lift_a64 import Lifter  # noqa: E402
++from pe2mac.lift_a64 import prepath  # noqa: E402   (a shard compiled into pre/ leaves an empty .c)
+ 
+ NST = 16
+ MEM = 512
+@@ -805,7 +806,7 @@ def main():
+             f.write('static const uint64_t cert_taken[] = {' + ', '.join(f'{t:#x}ull' for t in takens) + '};\n')
+         rt = os.path.join(HERE, 'runtime', 'arm64')
+         cmd = ['clang', '-arch', 'arm64', '-O1', '-w', '-fno-strict-aliasing', '-I', out, '-I', rt,
+-               os.path.join(HERE, 'tests', 'arm64', 'cert_a64.c')] + [p for p in files if p.endswith('.c') and not p.endswith('_map.c')] + \
++               os.path.join(HERE, 'tests', 'arm64', 'cert_a64.c')] + [p if os.path.getsize(p) else prepath(p, out) for p in files if p.endswith('.c') and not p.endswith('_map.c')] + \
+               ['-o', os.path.join(work, f'cert_a64_{mode}')]
+         r = subprocess.run(cmd, capture_output=True, text=True)
+         if r.returncode:
 diff --git a/tools/daisy64.py b/tools/daisy64.py
 index 18b645b..99fb5db 100644
 --- a/tools/daisy64.py
@@ -324,7 +474,7 @@ index 3e5b22e..8d8e33a 100644
  for i, (ver, v) in enumerate(st64):
      o.append(f'static void *const st64_vt_{i}[] = {{' + ', '.join(f'(void *){t}' for t, _, _, _ in v) + '};')
 diff --git a/w64/a64glue.c b/w64/a64glue.c
-index ac2a122..ca99eaf 100644
+index ac2a122..51a6e5e 100644
 --- a/w64/a64glue.c
 +++ b/w64/a64glue.c
 @@ -21,6 +21,7 @@
@@ -335,7 +485,56 @@ index ac2a122..ca99eaf 100644
  #include <sys/ucontext.h>
  #include <mach-o/getsect.h>
  #include <mach-o/ldsyms.h>
-@@ -107,6 +108,14 @@ __attribute__((noreturn)) void w64_unwind_ex(void *c0, uint64_t target, uint64_t
+@@ -47,6 +48,7 @@ extern const a64_reg app_a64[] __attribute__((weak));   /* tools/daisy64.py writ
+ __thread char *a64_va;
+ 
+ /* ---------------------------------------------------------------- images */
++static void idx_build(int k);
+ __attribute__((constructor(101))) static void map_images(void) {
+     if (!app_a64) return;
+     for (const a64_reg *r = app_a64; r->m; r++) {
+@@ -55,6 +57,7 @@ __attribute__((constructor(101))) static void map_images(void) {
+         void *p = mmap((void *)r->m->base, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+         if (p != (void *)r->m->base) { fprintf(stderr, "w64: %s: its address %#llx is taken\n", r->m->name, r->m->base); _exit(1); }
+         memcpy(p, r->img, r->m->size);
++        if (r - app_a64 < 64) idx_build((int)(r - app_a64));
+     }
+ }
+ static const a64_reg *reg_at(uint64_t a) {
+@@ -68,20 +71,23 @@ typedef void (*blk_t)(cpu_t *);
+ #define A64_CBN 4096                             /* native entry slots (w64/a64entry.h) */
+ __attribute__((visibility("hidden"))) uint64_t a64_cbtgt[A64_CBN];
+ void a64_cbslots(void);
++/* guest address -> lifted block in two reads: for each image, the first map entry at or after every 16 bytes. The binary
++   search behind a 4096-entry cache this replaces took 15% of the game's main thread on returns */
++static uint32_t *g_idx[64];
++static void idx_build(int k) {
++    const a64_reg *r = app_a64 + k; const a64_entry64 *m = r->code->map; uint32_t cnt = r->code->count, i = 0;
++    uint64_t n = (r->m->size >> 4) + 1; uint32_t *x = malloc(n * 4);
++    for (uint64_t b = 0; b < n; b++) { uint64_t at = r->m->base + (b << 4); while (i < cnt && m[i].orig < at) i++; x[b] = i; }
++    g_idx[k] = x;
++}
+ static blk_t block_at(uint64_t a) {
+     /* one of the callback entry points below, handed back to the program (the previous filter or handler a Set...
+        function returns): it stands for the program's own function */
+     if (a - (uint64_t)(uintptr_t)a64_cbslots < 8 * A64_CBN) a = a64_cbtgt[(a - (uint64_t)(uintptr_t)a64_cbslots) / 8];
+-    /* a small per-thread cache in front of the binary search: most transfers are returns to a few call sites */
+-    static __thread struct { uint64_t a; blk_t f; } cache[4096];
+-    unsigned h = (unsigned)((a >> 1) ^ (a >> 13)) & 4095;
+-    if (cache[h].a == a && cache[h].f) return cache[h].f;
+     const a64_reg *r = reg_at(a); if (!r) return 0;
+-    const a64_entry64 *m = r->code->map; uint32_t lo = 0, hi = r->code->count;
+-    while (lo < hi) { uint32_t mid = (lo + hi) / 2; if (m[mid].orig < a) lo = mid + 1; else hi = mid; }
+-    if (lo == r->code->count || m[lo].orig != a) return 0;
+-    cache[h].a = a; cache[h].f = m[lo].fn;
+-    return m[lo].fn;
++    const a64_entry64 *m = r->code->map; uint32_t i = g_idx[r - app_a64][(a - r->m->base) >> 4], cnt = r->code->count;
++    while (i < cnt && m[i].orig < a) i++;
++    return i < cnt && m[i].orig == a ? m[i].fn : 0;
+ }
+ static const a64_thunk *g_thk; static unsigned long g_nthk;
+ static int thk_cmp(const void *a, const void *b) { uintptr_t x = (uintptr_t)((const a64_thunk *)a)->fn, y = (uintptr_t)((const a64_thunk *)b)->fn; return x < y ? -1 : x > y; }
+@@ -107,6 +113,14 @@ __attribute__((noreturn)) void w64_unwind_ex(void *c0, uint64_t target, uint64_t
  /* ---------------------------------------------------------------- threads */
  typedef struct level { struct level *up; jmp_buf jb; uint64_t entry_rsp; } level;
  static __thread cpu_t *t_cpu; static __thread level *t_lv; static __thread xmm_t t_x0;
@@ -350,7 +549,7 @@ index ac2a122..ca99eaf 100644
  cpu_t *a64_cpu(void) {
      if (t_cpu) return t_cpu;
      w64_thread_attach();
-@@ -119,6 +128,7 @@ cpu_t *a64_cpu(void) {
+@@ -119,6 +133,7 @@ cpu_t *a64_cpu(void) {
      c->r[4] = (uint64_t)(s + n) - 64;
      c->fsbase = (uint64_t)teb; c->mxcsr = 0x1f80; c->fcw = 0x27f;
      for (int k = 0; k < 8; k++) c->ftag[k] = 1;
@@ -358,7 +557,7 @@ index ac2a122..ca99eaf 100644
      t_cpu = c;
      return c;
  }
-@@ -191,6 +201,28 @@ static void to_ctx(const cpu_t *c, uint8_t *x, uint64_t rip, uint64_t rsp) {
+@@ -191,6 +206,28 @@ static void to_ctx(const cpu_t *c, uint8_t *x, uint64_t rip, uint64_t rsp) {
      *(uint16_t *)(x + 0x100) = c->fcw; *(uint32_t *)(x + 0x100 + 24) = c->mxcsr;
      memcpy(x + 0x1a0, c->x, 256);
  }
@@ -388,18 +587,19 @@ index ac2a122..ca99eaf 100644
      for (int k = 0; k < 16; k++) c->r[k] = CTX_REG(x, k);
      c->eip = CTX_RIP(x); c->mxcsr = *(const uint32_t *)(x + 0x34);
 diff --git a/w64/d3d11.m b/w64/d3d11.m
-index 6b615ac..63fb883 100644
+index 6b615ac..fa934cb 100644
 --- a/w64/d3d11.m
 +++ b/w64/d3d11.m
-@@ -1,6 +1,7 @@
+@@ -1,6 +1,8 @@
  /* The Direct3D 11 and DXGI calls of 64-bit programs, written on Metal. Shaders come only from the built library
     (W64_SHADERS folder or the app's Resources: shaders.metallib + shaders.json); the app cannot make them. */
  #include "w64.h"
 +#include <sys/resource.h>
++#include <dlfcn.h>
  #import <Cocoa/Cocoa.h>
  #import <Metal/Metal.h>
  #import <QuartzCore/QuartzCore.h>
-@@ -16,7 +17,7 @@
+@@ -16,7 +18,7 @@
  typedef struct obj obj;
  enum { K_DEV = 1, K_CTX, K_BUF, K_TEX, K_SRV, K_RTV, K_DSV, K_UAV, K_SH, K_IL, K_BLEND, K_DS, K_RS, K_SAMP, K_QUERY, K_FACTORY, K_ADAPTER, K_OUTPUT, K_SWAP, K_DXGIDEV };
  typedef struct { uint32_t fmt, aspect; MTLPixelFormat pf; uint32_t bpp, blk; } fmtinfo;
@@ -408,7 +608,16 @@ index 6b615ac..63fb883 100644
      id<MTLCommandBuffer> wcb; /* last GPU work that wrote this staging resource */ /* buffer */ id<MTLBuffer> buf; uint32_t size, usage, bind, cpu, misc, stride; void *shadow;
      /* texture */ id<MTLTexture> tex; uint32_t w, h, d, mips, arr, fmt, samples, dim; id<MTLBuffer> stg; uint32_t stgoff[512], stgpitch[16];
      /* view */ uint32_t vfmt, first, num, vmip, vslice, vcount, vdim, desc[8];
-@@ -49,7 +50,7 @@
+@@ -24,7 +26,7 @@
+     /* layout */ struct { char sem[32]; uint32_t idx, fmt, slot, off, cls, step; } el[32]; int nel;
+     /* state */ uint32_t st[72]; id<MTLDepthStencilState> dss; id<MTLSamplerState> ss;
+     /* query */ uint32_t qtype; id<MTLCommandBuffer> qcb; uint32_t qoff[16]; int nq; uint64_t qval;
+-    /* swap chain */ NSWindow *win; CAMetalLayer *layer; obj *back; };
++    /* swap chain */ NSWindow *win; CAMetalLayer *layer; obj *back; void *lwait; uint32_t lat; };
+ static id<MTLDevice> g_dev; static id<MTLCommandQueue> g_q; static id<MTLCommandBuffer> g_cb, g_last; static id<MTLRenderCommandEncoder> g_re; static id<MTLLibrary> g_lib; static NSDictionary *g_bind;
+ static obj *g_device, *g_ctx; static NSMutableDictionary *g_pso; static id<MTLBuffer> g_vis; static uint32_t g_visn; static id<MTLSamplerState> g_defsamp;
+ typedef struct { obj *sh, *cb[14], *srv[128], *samp[16]; uint32_t cbo[14]; } stage;
+@@ -49,7 +51,7 @@
  static void end_enc(void) { if (g_re) { [g_re endEncoding]; [g_re release]; g_re = nil; } }
  static WINAPI64 uint32_t c_release(obj *o) {
      uint32_t r = __sync_sub_and_fetch(&o->ref, 1); if (r || o->kind == K_DEV || o->kind == K_CTX || o->kind == K_FACTORY || o->kind == K_ADAPTER) return r;
@@ -417,7 +626,7 @@ index 6b615ac..63fb883 100644
      if (o->res) c_release(o->res);
      for (int s = 0; s < 6; s++) { stage *g = &C.s[s]; if (g->sh == o) g->sh = 0; for (int i = 0; i < 14; i++) if (g->cb[i] == o) g->cb[i] = 0; for (int i = 0; i < 128; i++) if (g->srv[i] == o) g->srv[i] = 0; for (int i = 0; i < 16; i++) if (g->samp[i] == o) g->samp[i] = 0; }
      for (int i = 0; i < 16; i++) if (C.vb[i] == o) C.vb[i] = 0; for (int i = 0; i < 8; i++) { if (C.rtv[i] == o) C.rtv[i] = 0; if (C.uav[i] == o) C.uav[i] = 0; if (C.ouav[i] == o) C.ouav[i] = 0; }
-@@ -95,9 +96,61 @@ static fmtinfo fi(uint32_t f, int depth) {
+@@ -95,9 +97,95 @@ static fmtinfo fi(uint32_t f, int depth) {
  static MTLVertexFormat vf(uint32_t f) { switch (f) { case 2: return MTLVertexFormatFloat4; case 3: return MTLVertexFormatUInt4; case 4: return MTLVertexFormatInt4; case 6: return MTLVertexFormatFloat3; case 7: return MTLVertexFormatUInt3; case 8: return MTLVertexFormatInt3; case 10: return MTLVertexFormatHalf4; case 11: return MTLVertexFormatUShort4Normalized; case 12: return MTLVertexFormatUShort4; case 13: return MTLVertexFormatShort4Normalized; case 14: return MTLVertexFormatShort4; case 16: return MTLVertexFormatFloat2; case 17: return MTLVertexFormatUInt2; case 18: return MTLVertexFormatInt2; case 24: return MTLVertexFormatUInt1010102Normalized; case 28: return MTLVertexFormatUChar4Normalized; case 30: return MTLVertexFormatUChar4; case 31: return MTLVertexFormatChar4Normalized; case 32: return MTLVertexFormatChar4; case 34: return MTLVertexFormatHalf2; case 35: return MTLVertexFormatUShort2Normalized; case 36: return MTLVertexFormatUShort2; case 37: return MTLVertexFormatShort2Normalized; case 38: return MTLVertexFormatShort2; case 41: return MTLVertexFormatFloat; case 42: return MTLVertexFormatUInt; case 43: return MTLVertexFormatInt; case 49: return MTLVertexFormatUChar2Normalized; case 50: return MTLVertexFormatUChar2; case 54: return MTLVertexFormatHalf; case 56: return MTLVertexFormatUShortNormalized; case 57: return MTLVertexFormatUShort; case 61: return MTLVertexFormatUCharNormalized; case 62: return MTLVertexFormatUChar; case 87: return MTLVertexFormatUChar4Normalized_BGRA; default: return MTLVertexFormatInvalid; } }
  static uint32_t fsize(uint32_t f) { if (f >= 5 && f <= 8) return 12; return fi(f, 0).bpp; }
  /* ---- commands */
@@ -430,6 +639,7 @@ index 6b615ac..63fb883 100644
 +static int stats_on(void) { static int t = -1; if (t < 0) t = getenv("DAISY_D3D11_STATS") != 0; return t; }
 +static void st_wait(id<MTLCommandBuffer> c) { uint64_t t = stats_on() ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0; [c waitUntilCompleted]; if (t) st_wait_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t; }
 +extern int w64_tl_on;
++static int gpupass(void); static void ts_print(void);
 +static void st_frame(void) {   /* at Present */
 +    static uint64_t fr; static long long from = -1; if (from < 0) { const char *e = getenv("W64_TIMELINE"); from = e ? atoll(e) : 0; }
 +    if (from) { fr++; w64_tl_on = fr >= (uint64_t)from && fr < (uint64_t)from + 3; if (fr >= (uint64_t)from && fr <= (uint64_t)from + 3) fprintf(stderr, "tl: %.2f t%x present %llu\n", clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e6, pthread_mach_thread_np(pthread_self()), fr); }
@@ -439,7 +649,40 @@ index 6b615ac..63fb883 100644
 +    uint64_t gpu = st_gpu_ns, wt = st_wait_ns, cbs = st_cbs, ps = st_passes, dr = st_draws, ds = st_disps; st_gpu_ns = st_wait_ns = st_cbs = st_passes = st_draws = st_disps = 0;
 +    if (wall) fprintf(stderr, "d3d11: stats: frame %.1f ms | gpu %.1f ms | present-thread cpu %.1f ms | process %.1f cores | gpu waits %.1f ms | %llu draws %llu passes %llu dispatches %llu command buffers per frame\n",
 +        (w - wall) / 120e6, gpu / 120e6, (c - cpu) / 120e6, (double)(pr - proc) / (w - wall), wt / 120e6, dr / 120, ps / 120, ds / 120, cbs / 120);
-+    wall = w; cpu = c; proc = pr; }
++    wall = w; cpu = c; proc = pr; if (gpupass()) ts_print(); }
++/* per-pass GPU time (W64_GPUPASS=1): Apple's GPUs time-stamp a pass's vertex and fragment stages; summed by its targets */
++static int gpupass(void) { static int t = -1; if (t < 0) t = getenv("W64_GPUPASS") != 0; return t; }
++static id<MTLCounterSampleBuffer> g_ts; static uint32_t g_tsn, g_tsfirst; static int g_tscur = -1;
++static struct { char key[120]; uint32_t draws; } g_tsk[1024]; static NSMutableDictionary *g_tsum; static double g_tsms;   /* ms per tick */
++static void ts_pass(MTLRenderPassDescriptor *p) {
++    if (!gpupass()) return;
++    if (!g_ts) { MTLCounterSampleBufferDescriptor *d = [[MTLCounterSampleBufferDescriptor new] autorelease];
++        for (id<MTLCounterSet> cs in g_dev.counterSets) if ([cs.name isEqualToString:MTLCommonCounterSetTimestamp]) d.counterSet = cs;
++        d.sampleCount = 4096; d.storageMode = MTLStorageModeShared; NSError *e = nil; g_ts = [g_dev newCounterSampleBufferWithDescriptor:d error:&e];
++        if (!g_ts) { fprintf(stderr, "d3d11: no GPU timestamps: %s\n", e.localizedDescription.UTF8String); return; }
++        g_tsum = [NSMutableDictionary new]; MTLTimestamp c0, g0, c1, g1; [g_dev sampleTimestamps:&c0 gpuTimestamp:&g0]; usleep(20000); [g_dev sampleTimestamps:&c1 gpuTimestamp:&g1]; g_tsms = (double)(c1 - c0) / (g1 - g0) / 1e6; }
++    uint32_t i = g_tsn++ % 1024; g_tscur = i; g_tsk[i].draws = 0;
++    MTLRenderPassSampleBufferAttachmentDescriptor *a = p.sampleBufferAttachments[0]; a.sampleBuffer = g_ts;
++    a.startOfVertexSampleIndex = i * 4; a.endOfVertexSampleIndex = i * 4 + 1; a.startOfFragmentSampleIndex = i * 4 + 2; a.endOfFragmentSampleIndex = i * 4 + 3;
++    char *k = g_tsk[i].key; int n = 0; k[0] = 0;
++    for (int r = 0; r < 8 && n < 100; r++) { id<MTLTexture> t = p.colorAttachments[r].texture; if (t) n += snprintf(k + n, 120 - n, "c%lux%lu:%lu%s ", (unsigned long)t.width, (unsigned long)t.height, (unsigned long)t.pixelFormat, p.colorAttachments[r].loadAction == MTLLoadActionLoad ? "L" : ""); }
++    id<MTLTexture> z = p.depthAttachment.texture; if (z && n < 100) snprintf(k + n, 120 - n, "d%lux%lu:%lu%s", (unsigned long)z.width, (unsigned long)z.height, (unsigned long)z.pixelFormat, p.depthAttachment.loadAction == MTLLoadActionLoad ? "L" : "");
++}
++static void ts_commit(id<MTLCommandBuffer> c) {   /* the passes of this buffer are resolved when it is done */
++    uint32_t a = g_tsfirst, b = g_tsn; g_tsfirst = b; if (a == b || !g_ts) return;
++    [c addCompletedHandler:^(id<MTLCommandBuffer> x) { @autoreleasepool { @synchronized(g_tsum) { for (uint32_t j = a; j != b; j++) { uint32_t i = j % 1024;
++        NSData *d = [g_ts resolveCounterRange:NSMakeRange(i * 4, 4)]; if (d.length < 4 * sizeof(MTLCounterResultTimestamp)) continue; const MTLCounterResultTimestamp *t = d.bytes; if (t[3].timestamp == MTLCounterErrorValue) continue;
++        NSString *k = [NSString stringWithUTF8String:g_tsk[i].key]; double *v = [g_tsum[k] mutableBytes]; if (!v) { NSMutableData *m = [NSMutableData dataWithLength:4 * sizeof(double)]; g_tsum[k] = m; v = m.mutableBytes; }
++        v[0] += (double)(t[1].timestamp - t[0].timestamp) * g_tsms; v[1] += (double)(t[3].timestamp - t[2].timestamp) * g_tsms; v[2] += 1; v[3] += g_tsk[i].draws; } } } }];
++}
++static void ts_print(void) {
++    if (!g_tsum) return; @synchronized(g_tsum) {
++        NSArray *ks = [g_tsum keysSortedByValueUsingComparator:^(NSData *x, NSData *y) { double a = ((const double *)x.bytes)[1], b = ((const double *)y.bytes)[1]; return a < b ? NSOrderedDescending : a > b ? NSOrderedAscending : NSOrderedSame; }];
++        double sv = 0, sf = 0; for (NSString *k in ks) { const double *v = [g_tsum[k] bytes]; sv += v[0]; sf += v[1]; }
++        fprintf(stderr, "d3d11: gpupass: vertex %.1f ms, fragment %.1f ms per frame (stages overlap)\n", sv / 120, sf / 120);
++        for (NSUInteger j = 0; j < ks.count && j < 14; j++) { const double *v = [g_tsum[ks[j]] bytes]; fprintf(stderr, "d3d11: gpupass:   frag %5.2f vert %5.2f  x%.1f draws %.0f  %s\n", v[1] / 120, v[0] / 120, v[2] / 120, v[3] / 120, [ks[j] UTF8String]); }
++        [g_tsum removeAllObjects]; }
++}
 +static uint64_t g_serial, g_done;   /* the open command buffer's number, and the last one the GPU finished */
 +static id<MTLCommandBuffer> cb(void) { if (!g_cb) { g_cb = [[g_q commandBuffer] retain]; g_serial++; } return g_cb; }
 +/* a buffer renamed by Map(DISCARD) returns to a pool, and is reused once every command buffer that could read it is done:
@@ -455,7 +698,7 @@ index 6b615ac..63fb883 100644
 +    if ((p = g_pfree)) g_pfree = p->next; else p = malloc(sizeof *p);
 +    p->b = old; p->at = g_serial; p->next = 0; if (g_pool[i].tail) g_pool[i].tail->next = p; else g_pool[i].head = p; g_pool[i].tail = p; return n; }
 +static void run_clears(void);
-+static void flush(int wait) { end_enc(); run_clears(); if (g_cb) { if (stats_on()) { st_cbs++; [g_cb addCompletedHandler:^(id<MTLCommandBuffer> b) { st_gpu_ns += (uint64_t)((b.GPUEndTime - b.GPUStartTime) * 1e9); }]; } { uint64_t k = g_serial; [g_cb addCompletedHandler:^(id<MTLCommandBuffer> b) { uint64_t d = __atomic_load_n(&g_done, __ATOMIC_RELAXED); while (d < k && !__atomic_compare_exchange_n(&g_done, &d, k, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) ; }]; } [g_cb commit]; [g_last release]; g_last = g_cb; g_cb = nil; } if (wait && g_last) { st_wait(g_last); if (g_last.status == MTLCommandBufferStatusError) fprintf(stderr, "d3d11: GPU error: %s\n", g_last.error.localizedDescription.UTF8String); } }
++static void flush(int wait) { end_enc(); run_clears(); if (g_cb) { if (gpupass()) ts_commit(g_cb); if (stats_on()) { st_cbs++; [g_cb addCompletedHandler:^(id<MTLCommandBuffer> b) { static double until; double a = b.GPUStartTime, e = b.GPUEndTime; if (a < until) a = until; if (e > a) { st_gpu_ns += (uint64_t)((e - a) * 1e9); until = e; } }];   /* busy time: buffers overlap */ } { uint64_t k = g_serial; [g_cb addCompletedHandler:^(id<MTLCommandBuffer> b) { uint64_t d = __atomic_load_n(&g_done, __ATOMIC_RELAXED); while (d < k && !__atomic_compare_exchange_n(&g_done, &d, k, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) ; }]; } [g_cb commit]; [g_last release]; g_last = g_cb; g_cb = nil; } if (wait && g_last) { st_wait(g_last); if (g_last.status == MTLCommandBufferStatusError) fprintf(stderr, "d3d11: GPU error: %s\n", g_last.error.localizedDescription.UTF8String); } }
 +static void attach(MTLRenderPassAttachmentDescriptor *a, obj *v) { a.texture = v->tex; a.level = v->vmip; if (v->res->dim == 3) a.depthPlane = v->vslice; else a.slice = v->vslice; a.loadAction = MTLLoadActionLoad; a.storeAction = MTLStoreActionStore; }
 +static int has_stencil(obj *v) { return v->res->tex.pixelFormat == MTLPixelFormatDepth32Float_Stencil8; }
 +/* a clear waits for the next render pass and becomes its load action: on a tile GPU a pass that only clears stores the whole
@@ -482,7 +725,7 @@ index 6b615ac..63fb883 100644
  static uint32_t mipd(uint32_t v, uint32_t m) { v >>= m; return v ? v : 1; }
  static void pitch(const obj *t, uint32_t m, uint32_t *row, uint32_t *rows) { fmtinfo f = fi(t->fmt, t->bind & 0x40); *row = (mipd(t->w, m) + f.blk - 1) / f.blk * f.bpp; *rows = (mipd(t->h, m) + f.blk - 1) / f.blk; }
  /* ---- creation */
-@@ -136,7 +189,7 @@ D24S8 data (formats 44-47) is 4 bytes a texel: 24-bit depth scaled to float. 32-
+@@ -136,7 +224,7 @@ D24S8 data (formats 44-47) is 4 bytes a texel: 24-bit depth scaled to float. 32-
              MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor]; rp.depthAttachment.texture = o->tex; rp.depthAttachment.level = m; rp.depthAttachment.slice = a;
              rp.depthAttachment.loadAction = MTLLoadActionClear; rp.depthAttachment.clearDepth = v; rp.depthAttachment.storeAction = MTLStoreActionStore;
              rp.stencilAttachment.texture = o->tex; rp.stencilAttachment.level = m; rp.stencilAttachment.slice = a; rp.stencilAttachment.loadAction = MTLLoadActionClear; rp.stencilAttachment.storeAction = MTLStoreActionStore;
@@ -491,7 +734,21 @@ index 6b615ac..63fb883 100644
          static int said; if (!said++) fprintf(stderr, "d3d11: depth initial data that is not one value is not uploaded (format %u)\n", o->fmt);
          [b release]; return;
      }
-@@ -286,9 +339,17 @@ static uint32_t mkshader(const char *k, const char *iface, const void *code, uin
+@@ -235,7 +323,12 @@ static void made_shader(const char *name, const void *code, uint64_t n, const vo
+     NSData *j = [NSData dataWithContentsOfFile:[NSString stringWithFormat:@"%s.json", base]]; if (!j) return;
+     *bi = [[NSJSONSerialization JSONObjectWithData:j options:0 error:nil] retain];
+     NSString *src = [NSString stringWithContentsOfFile:[NSString stringWithFormat:@"%s.metal", base] encoding:NSUTF8StringEncoding error:nil]; if (!src) return;
+-    MTLCompileOptions *o = [[MTLCompileOptions new] autorelease]; o.fastMathEnabled = NO; NSError *e = nil;
++    MTLCompileOptions *o = [[MTLCompileOptions new] autorelease]; NSError *e = nil;
++    /* Direct3D lets a pixel shader fuse and reorder math unless it says precise; Metal's safe mode forbids it. Relaxed
++       keeps the NaN and infinity rules (isnan still works). Vertex shaders stay safe, so depth written by one pass still
++       matches the next. W64_SAFEFS=1 compiles pixel shaders safe too, for comparison */
++    if (strncmp(name, "ps_", 3) || getenv("W64_SAFEFS")) o.fastMathEnabled = NO;
++    else { o.mathMode = MTLMathModeRelaxed; o.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsFast; }
+     id<MTLLibrary> l = [g_dev newLibraryWithSource:src options:o error:&e]; *fn = [l newFunctionWithName:[NSString stringWithUTF8String:name]]; [l release];
+     if (!*fn) fprintf(stderr, "d3d11: shader source %s did not compile: %s\n", name, e.localizedDescription.UTF8String ?: "no such function");
+ }
+@@ -286,9 +379,17 @@ static uint32_t mkshader(const char *k, const char *iface, const void *code, uin
  /* D3D11_DEPTH_STENCIL_VIEW_DESC: format, dimension (2D = 3, 2D array = 4, 2DMS = 5), flags, then mip / first slice / count */
  M(ID3D11DepthStencilView, GetDesc, void, obj *v, uint32_t *d) { memset(d, 0, 24); d[0] = v->vfmt; int arr = v->vcount > 1; d[1] = arr ? 4 : 3; d[3] = v->vmip; if (arr) { d[4] = v->vslice; d[5] = v->vcount; } }
  M(ID3D11Device, CreatePredicate, uint32_t, obj *t, const uint32_t *d, obj **o) { if (!o) return 1; *o = mk(K_QUERY, "ID3D11Predicate", "ID3D11DeviceChild ID3D11Asynchronous ID3D11Query"); (*o)->qtype = d[0]; return 0; }
@@ -511,7 +768,7 @@ index 6b615ac..63fb883 100644
      /* D3D11_OPTIONS: ConstantBufferOffsetting (field 7; *SetConstantBuffers1 keeps the offsets). Qt Quick's smoke test refuses D3D11 without it */
      if (f == 5 && n >= 32) ((uint32_t *)d)[7] = 1;
      return 0; }
-@@ -357,21 +418,24 @@ static uint32_t mkshader(const char *k, const char *iface, const void *code, uin
+@@ -357,21 +458,24 @@ static uint32_t mkshader(const char *k, const char *iface, const void *code, uin
  M(ID3D11DeviceContext, ClearState, void, obj *t) { end_enc(); memset(&C, 0, sizeof C); C.smask = ~0u; g_gs = g_hs = g_ds = 0; }
  M(ID3D11DeviceContext, GetType, uint32_t, obj *t) { return 0; }
  M(ID3D11DeviceContext, GetContextFlags, uint32_t, obj *t) { return 0; }
@@ -531,7 +788,7 @@ index 6b615ac..63fb883 100644
 +    int nc = g_nclear; g_nclear = 0; for (int k = 0; k < nc; k++) { pclear *c = &g_clear[k]; int hit = -1;
 +        if (c->depth) { if (C.dsv && C.dsv->tex == c->tex && C.dsv->vmip == c->level && C.dsv->vslice == c->slice) hit = 0; }
 +        else for (int i = 0; i < 8; i++) if (C.rtv[i] && C.rtv[i]->tex == c->tex && C.rtv[i]->vmip == c->level && C.rtv[i]->vslice == c->slice) { hit = i; break; }
-+        if (hit >= 0) clear_load(p, c, hit); else clear_pass(c); [c->tex release]; } g_re = [[cb() renderCommandEncoderWithDescriptor:p] retain]; st_passes++; qmark(); return g_re; }
++        if (hit >= 0) clear_load(p, c, hit); else clear_pass(c); [c->tex release]; } ts_pass(p); g_re = [[cb() renderCommandEncoderWithDescriptor:p] retain]; st_passes++; qmark(); return g_re; }
  static MTLBlendFactor bfac(uint32_t b, int al) { switch (b) { case 1: return 0; case 2: return MTLBlendFactorOne; case 3: return MTLBlendFactorSourceColor; case 4: return MTLBlendFactorOneMinusSourceColor; case 5: return MTLBlendFactorSourceAlpha; case 6: return MTLBlendFactorOneMinusSourceAlpha; case 7: return MTLBlendFactorDestinationAlpha; case 8: return MTLBlendFactorOneMinusDestinationAlpha; case 9: return MTLBlendFactorDestinationColor; case 10: return MTLBlendFactorOneMinusDestinationColor; case 11: return MTLBlendFactorSourceAlphaSaturated; case 14: return al ? MTLBlendFactorBlendAlpha : MTLBlendFactorBlendColor; case 15: return al ? MTLBlendFactorOneMinusBlendAlpha : MTLBlendFactorOneMinusBlendColor; case 16: return MTLBlendFactorSource1Color; case 17: return MTLBlendFactorOneMinusSource1Color; case 18: return MTLBlendFactorSource1Alpha; case 19: return MTLBlendFactorOneMinusSource1Alpha; } return MTLBlendFactorOne; }
  static id<MTLRenderPipelineState> pso(void) {
      struct { obj *vs, *ps, *il; uint32_t st[16], f[9], smp, tc; uint32_t bl[66]; } k; memset(&k, 0, sizeof k); k.vs = C.s[VS].sh; k.ps = C.s[PS].sh; k.il = C.il; for (int i = 0; i < 16; i++) k.st[i] = C.vb[i] ? C.vbs[i] : 0;
@@ -542,7 +799,7 @@ index 6b615ac..63fb883 100644
      MTLRenderPipelineDescriptor *d = [[MTLRenderPipelineDescriptor new] autorelease]; d.vertexFunction = k.vs->fn; d.fragmentFunction = k.ps ? k.ps->fn : nil; d.rasterSampleCount = k.smp; d.inputPrimitiveTopology = (MTLPrimitiveTopologyClass)k.tc;
      MTLVertexDescriptor *v = [MTLVertexDescriptor vertexDescriptor]; uint32_t ub = 0; NSArray *at = k.vs->bi[@"attr"];
      for (NSArray *a in at) { int ok = 0; for (int i = 0; k.il && i < k.il->nel; i++) if (!strcasecmp(k.il->el[i].sem, [a[0] UTF8String]) && k.il->el[i].idx == [a[1] unsignedIntValue]) { uint32_t s = k.il->el[i].slot, r = [a[2] unsignedIntValue]; v.attributes[r].format = vf(k.il->el[i].fmt); v.attributes[r].offset = k.il->el[i].off; v.attributes[r].bufferIndex = 30 - s; ok = 1;
-@@ -385,15 +449,28 @@ static uint32_t mkshader(const char *k, const char *iface, const void *code, uin
+@@ -385,15 +489,28 @@ static uint32_t mkshader(const char *k, const char *iface, const void *code, uin
              MTLVertexBufferLayoutDescriptor *l = vd.layouts[a.bufferIndex]; fprintf(stderr, "d3d11:   attr %d fmt %lu off %lu buf %lu stride %lu step %lu/%lu\n", i, (unsigned long)a.format, (unsigned long)a.offset, (unsigned long)a.bufferIndex, (unsigned long)l.stride, (unsigned long)l.stepFunction, (unsigned long)l.stepRate); }
              for (int i = 0; i < 8; i++) { MTLRenderPipelineColorAttachmentDescriptor *c = d.colorAttachments[i]; if (c.pixelFormat) fprintf(stderr, "d3d11:   color %d fmt %lu blend %d\n", i, (unsigned long)c.pixelFormat, (int)c.blendingEnabled); }
              fprintf(stderr, "d3d11:   depth %lu stencil %lu samples %lu\n", (unsigned long)d.depthAttachmentPixelFormat, (unsigned long)d.stencilAttachmentPixelFormat, (unsigned long)d.rasterSampleCount); } } g_pso[kd] = p ? p : [NSNull null]; [p release]; return p; }
@@ -577,16 +834,16 @@ index 6b615ac..63fb883 100644
  /* a geometry shader that only passes vertices on and picks the slice is built into a second form of each vertex shader it fits */
  static obj *slice_vs(obj *vs, obj *gs) { for (int i = 0; i < 8; i++) if (vs->vgs[i] == gs) return vs->var[i]; NSString *s = [NSString stringWithFormat:@"%s__%s", vs->name, gs->name]; obj *o = 0; id<MTLFunction> mf = nil; id mb = nil; if (!g_bind[s] && vs->code && gs->code) made_shader(s.UTF8String, vs->code, vs->ncode, gs->code, gs->ncode, gs->name, &mf, &mb);
      if (g_bind[s] || mb) { o = mk(K_SH, "ID3D11VertexShader", "ID3D11DeviceChild"); snprintf(o->name, 64, "%s", s.UTF8String); o->fn = mf ?: [g_lib newFunctionWithName:s]; o->bi = mb ?: [g_bind[s] retain]; } else fprintf(stderr, "d3d11: no form of %s for %s\n", vs->name, gs->name); for (int i = 0; i < 8; i++) if (!vs->vgs[i]) { vs->vgs[i] = gs; vs->var[i] = o; break; } return o; }
-@@ -401,7 +478,7 @@ static void bindstage(int s, id enc) {
+@@ -401,7 +518,7 @@ static void bindstage(int s, id enc) {
  static void d11x(int indexed, uint32_t n, uint32_t ni, uint32_t first, int32_t base, uint32_t si);
  /* tessellation, or a geometry shader that is more than a pass-through, runs through the Direct3D 12 path (d3d12.h d11x) */
  static int x11(void) { return g_hs || g_ds || (g_gs && !g_gs->bi); }
 -static int predraw(void) { if (!g_gs || !g_gs->bi || g_hs || !C.s[VS].sh) return predraw_(); obj *vs = C.s[VS].sh, *gs = g_gs, *v = slice_vs(vs, gs); if (!v) return 0; C.s[VS].sh = v; g_gs = 0; int r = predraw_(); g_gs = gs; C.s[VS].sh = vs; return r; }
-+static int predraw(void) { st_draws++; if (!g_gs || !g_gs->bi || g_hs || !C.s[VS].sh) return predraw_(); obj *vs = C.s[VS].sh, *gs = g_gs, *v = slice_vs(vs, gs); if (!v) return 0; C.s[VS].sh = v; g_gs = 0; int r = predraw_(); g_gs = gs; C.s[VS].sh = vs; return r; }
++static int predraw(void) { st_draws++; if (g_tscur >= 0 && g_re) g_tsk[g_tscur].draws++; if (!g_gs || !g_gs->bi || g_hs || !C.s[VS].sh) return predraw_(); obj *vs = C.s[VS].sh, *gs = g_gs, *v = slice_vs(vs, gs); if (!v) return 0; C.s[VS].sh = v; g_gs = 0; int r = predraw_(); g_gs = gs; C.s[VS].sh = vs; return r; }
  static int predraw_(void) {
      if (g_gs || g_hs || g_ds) { static int n; if (n++ < 5) fprintf(stderr, "d3d11: draw with a geometry or tessellation shader skipped\n"); return 0; }
      if (!C.s[VS].sh || !C.s[VS].sh->fn || (C.s[PS].sh && !C.s[PS].sh->fn) || C.topo < 1 || C.topo > 5) return 0;
-@@ -423,18 +500,18 @@ static int d11state(id<MTLRenderCommandEncoder> e) {
+@@ -423,18 +540,18 @@ static int d11state(id<MTLRenderCommandEncoder> e) {
  X(DrawIndexedInstanced, void, uint32_t n, uint32_t i, uint32_t f, int32_t b, uint32_t fi_) { dri(n, i, f, b, fi_); }
  X(DrawInstancedIndirect, void, obj *b, uint32_t o) { if (predraw()) [g_re drawPrimitives:prim() indirectBuffer:b->buf indirectBufferOffset:o]; }
  X(DrawIndexedInstancedIndirect, void, obj *b, uint32_t o) { if (C.ib && predraw()) [g_re drawIndexedPrimitives:prim() indexType:C.ibf == 57 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32 indexBuffer:C.ib->buf indexBufferOffset:C.ibo indirectBuffer:b->buf indirectBufferOffset:o]; }
@@ -610,7 +867,7 @@ index 6b615ac..63fb883 100644
      if (r->tex) upload(r, sub, p, rp, dp, box); }
  static void copysub(obj *d, uint32_t ds, uint32_t x, uint32_t y, uint32_t z, obj *s, uint32_t ss, const uint32_t *box) {
      id<MTLBlitCommandEncoder> e = blit();
-@@ -451,14 +528,21 @@ static void copysub(obj *d, uint32_t ds, uint32_t x, uint32_t y, uint32_t z, obj
+@@ -451,14 +568,21 @@ static void copysub(obj *d, uint32_t ds, uint32_t x, uint32_t y, uint32_t z, obj
  X(CopySubresourceRegion1, void, obj *d, uint32_t ds, uint32_t x, uint32_t y, uint32_t z, obj *s, uint32_t ss, const uint32_t *box, uint32_t fl) { copysub(d, ds, x, y, z, s, ss, box); wrote(d); }   /* the copy flags only allow a driver to skip work */
  X(CopyResource, void, obj *d, obj *s) { uint32_t n = d->kind == K_BUF ? 1 : d->mips * d->arr; for (uint32_t i = 0; i < n; i++) copysub(d, i, 0, 0, 0, s, i, 0); wrote(d); }
  X(GenerateMips, void, obj *v) { if (v->tex && v->tex.mipmapLevelCount > 1) { id<MTLBlitCommandEncoder> e = blit(); [e generateMipmapsForTexture:v->tex]; [e endEncoding]; } }
@@ -636,7 +893,53 @@ index 6b615ac..63fb883 100644
  X(SetPredication, void, obj *p, int v) { if (p) { static int n; if (n++ < 3) fprintf(stderr, "d3d11: predication ignored\n"); } }
  /* ---- devices, DXGI */
  static int init(void) {
-@@ -530,7 +614,7 @@ static void present_draw(id<MTLTexture> src, id<MTLTexture> dst) {
+@@ -493,8 +617,44 @@ static void swsize(void *hwnd, uint32_t *w, uint32_t *h) {
+     if (!*w || !*h) { NSView *v = w64_view(hwnd); __block NSSize z = {0, 0}; void (^g)(void) = ^{ z = v.bounds.size; }; if (pthread_main_np()) g(); else dispatch_sync(dispatch_get_main_queue(), g);
+         if (!*w) *w = z.width; if (!*h) *h = z.height; }
+     if (!*w) *w = 1; if (!*h) *h = 1; }
++/* the frame latency waitable (DXGI 1.3): a semaphore with one count for each frame the program may start. A present gives
++   its count back when the GPU has finished that frame. A program that can wait on it needs no event query to pace itself */
++static WINAPI64 int (*g_relsem)(void *, int, int32_t *);
++static void *sw_wait(obj *s) {
++    if (!s->lwait) { WINAPI64 uint64_t (*mk_)(void *, int, int, const void *) = w64_native_fn("KERNEL32.dll", "CreateSemaphoreA"); g_relsem = w64_native_fn("KERNEL32.dll", "ReleaseSemaphore"); s->lwait = (void *)mk_(0, s->lat, 0x7fffffff, 0); }
++    return s->lwait;
++}
++static uint32_t sw_latency(obj *s, uint32_t n) {
++    if (!(s->st[16] & 0x40) || n < 1 || n > 16) return 0x887a0001u;   /* DXGI_ERROR_INVALID_CALL */
++    if (stats_on()) fprintf(stderr, "d3d11: frame latency %u (was %u)\n", n, s->lat);
++    if (s->lwait && n > s->lat) g_relsem(s->lwait, n - s->lat, 0);    /* a smaller count is taken back by the program's own waits */
++    s->lat = n; return 0;
++}
++/* vsync pacing: a finished frame gives its count back at the next refresh (every sync-th), so frames reach the screen one
++   per refresh instead of in bursts. With no refresh for 100 ms (display asleep) the count goes back at once.
++   W64_NOPACE=1 gives it back as soon as the GPU is done, for comparison */
++static _Atomic int g_vsdone; static void *g_vssem; static _Atomic uint32_t g_vsevery = 1; static _Atomic uint64_t g_vslast;
++static int vs_tick(void *l, const void *now, const void *out, uint64_t fl, uint64_t *fo, void *ctx) {
++    static uint32_t k; g_vslast = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++    if (++k % g_vsevery) return 0;
++    if (g_vsdone > 0) { g_vsdone--; g_relsem(g_vssem, 1, 0); }
++    return 0;
++}
++static int vs_start(void) {
++    static int ok = -1; if (ok >= 0) return ok;
++    void *cv = dlopen("/System/Library/Frameworks/CoreVideo.framework/CoreVideo", RTLD_LAZY);
++    int (*create)(void **) = cv ? dlsym(cv, "CVDisplayLinkCreateWithActiveCGDisplays") : 0;
++    int (*setcb)(void *, void *, void *) = cv ? dlsym(cv, "CVDisplayLinkSetOutputCallback") : 0;
++    int (*start)(void *) = cv ? dlsym(cv, "CVDisplayLinkStart") : 0;
++    void *l = 0; ok = !getenv("W64_NOPACE") && create && setcb && start && !create(&l) && !setcb(l, (void *)vs_tick, 0) && !start(l);
++    return ok;
++}
++static void vs_done(void) {
++    if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - g_vslast > 100000000u) g_relsem(g_vssem, 1, 0);
++    else g_vsdone++;
++}
+ static obj *mkswap(const uint32_t *d) { /* DXGI_SWAP_CHAIN_DESC: w h refresh(2) fmt order scaling samples qual usage bufs pad hwnd(8) windowed effect flags */
+-    obj *s = mk(K_SWAP, "IDXGISwapChain1", "IDXGIObject IDXGIDeviceSubObject IDXGISwapChain"); memcpy(s->st, d, 72); void *h = *(void **)(d + 12); NSView *v = w64_view(h); uint32_t aw = s->st[0], ah = s->st[1]; swsize(h, &s->st[0], &s->st[1]);
++    obj *s = mk(K_SWAP, "IDXGISwapChain2", "IDXGIObject IDXGIDeviceSubObject IDXGISwapChain IDXGISwapChain1"); s->lat = 1; memcpy(s->st, d, 72); if (stats_on()) fprintf(stderr, "d3d11: swapchain %ux%u fmt %u buffers %u windowed %u effect %u flags %#x\n", d[0], d[1], d[4], d[10], d[14], d[15], d[16]); void *h = *(void **)(d + 12); NSView *v = w64_view(h); uint32_t aw = s->st[0], ah = s->st[1]; swsize(h, &s->st[0], &s->st[1]);
+     fprintf(stderr, "d3d11: swap chain %ux%u (asked %ux%u), format %u, view %s\n", s->st[0], s->st[1], aw, ah, s->st[4], v ? "ok" : "MISSING");
+     s->layer = [CAMetalLayer layer]; s->layer.device = g_dev; s->layer.pixelFormat = MTLPixelFormatBGRA8Unorm; s->layer.framebufferOnly = NO; s->layer.drawableSize = CGSizeMake(s->st[0], s->st[1]); s->layer.frame = v.bounds; s->layer.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable; CAMetalLayer *ly = [s->layer retain]; __block NSWindow *wn = nil; void (^at)(void) = ^{ [CATransaction begin]; [CATransaction setDisableActions:YES];
+         /* the game's layer sits on top of the window's own layer, filling it: replacing the layer of a layer-backed view is
+@@ -530,7 +690,7 @@ static void present_draw(id<MTLTexture> src, id<MTLTexture> dst) {
      MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor]; rp.colorAttachments[0].texture = dst; rp.colorAttachments[0].loadAction = MTLLoadActionDontCare; rp.colorAttachments[0].storeAction = MTLStoreActionStore;
      id<MTLRenderCommandEncoder> r = [(g_pcb ? g_pcb : cb()) renderCommandEncoderWithDescriptor:rp]; if (pe2_present_fence) [r waitForFence:pe2_present_fence beforeStages:MTLRenderStageFragment]; [r setRenderPipelineState:g_blitp]; [r setFragmentTexture:src atIndex:0]; [r drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3]; [r endEncoding];
  }
@@ -645,35 +948,62 @@ index 6b615ac..63fb883 100644
      if (dr) { MTLPixelFormat p = s->back->tex.pixelFormat; id<MTLTexture> src = s->back->tex;
          /* a window layer takes BGRA, not RGBA (Apple's drivers refuse RGBA8 and keep the old format) */
          MTLPixelFormat lf = p == MTLPixelFormatRGBA8Unorm ? MTLPixelFormatBGRA8Unorm : p == MTLPixelFormatRGBA8Unorm_sRGB ? MTLPixelFormatBGRA8Unorm_sRGB : p;
-@@ -540,7 +624,7 @@ static void present_draw(id<MTLTexture> src, id<MTLTexture> dst) {
+@@ -539,8 +699,11 @@ static void present_draw(id<MTLTexture> src, id<MTLTexture> dst) {
+             id<MTLBlitCommandEncoder> e = [cb() blitCommandEncoder]; [e copyFromTexture:src sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(src.width, src.height, 1) toTexture:dr.texture destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)]; [e endEncoding];
          } else present_draw(src, dr.texture);   /* another format or size (Retina, a resized window): drawn, not copied; nothing was shown before */
          [cb() presentDrawable:dr]; }
++    if (s->lwait) { void *h = s->lwait;
++        if (sync && vs_start()) { g_vssem = h; g_vsevery = sync; [cb() addCompletedHandler:^(id<MTLCommandBuffer> b) { vs_done(); }]; }
++        else [cb() addCompletedHandler:^(id<MTLCommandBuffer> b) { g_relsem(h, 1, 0); }]; }
      const char *sd = getenv("W64_SHOT"); static uint64_t at; if (!at) at = getenv("W64_SHOT_AT") ? strtoull(getenv("W64_SHOT_AT"), 0, 0) : 30; if (sd && n % at == 0) { id<MTLBuffer> b = [g_dev newBufferWithLength:s->st[0] * s->st[1] * 4 options:MTLResourceStorageModeShared]; id<MTLBlitCommandEncoder> e = [cb() blitCommandEncoder]; [e copyFromTexture:s->back->tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(s->st[0], s->st[1], 1) toBuffer:b destinationOffset:0 destinationBytesPerRow:s->st[0] * 4 destinationBytesPerImage:s->st[0] * s->st[1] * 4]; [e endEncoding]; flush(1); FILE *f = fopen(sd, "wb"); if (f) { fwrite(b.contents, 1, b.length, f); fclose(f); } }
 -    flush(0); return 0; } }
 +    flush(0); st_frame(); return 0; } }
  
  /* 11.1 and DXGI 1.2 */
  M(IDXGIFactory2, CreateSwapChainForHwnd, uint32_t, obj *t, void *dev, void *hwnd, const uint32_t *d, void *fs, void *out, obj **o) { @autoreleasepool { init(); uint32_t k[18] = {d[0], d[1], 0, 1, d[2], 0, 0, d[4] ? d[4] : 1, d[5], d[6], d[7]}; memcpy(k + 12, &hwnd, 8); k[14] = 1; k[15] = d[9]; k[16] = d[11]; *o = mkswap(k); if (is12(dev)) sw12_make(*o, dev, d[7]); return 0; } }
+diff --git a/w64/d3d12.h b/w64/d3d12.h
+index b4030b6..2dcaf18 100644
+--- a/w64/d3d12.h
++++ b/w64/d3d12.h
+@@ -605,8 +605,8 @@ static uint32_t present12(obj *s, uint32_t sync, uint32_t fl) { @autoreleasepool
+ M(IDXGISwapChain3, GetCurrentBackBufferIndex, uint32_t, obj *s) { return s->priv ? ((sw12 *)s->priv)->cur : 0; }
+ M(IDXGISwapChain3, CheckColorSpaceSupport, uint32_t, obj *s, uint32_t c, uint32_t *f) { *f = c == 0; return 0; }
+ M(IDXGISwapChain3, SetColorSpace1, uint32_t, obj *s, uint32_t c) { return 0; }
+-M(IDXGISwapChain2, SetMaximumFrameLatency, uint32_t, obj *s, uint32_t n) { return 0; } M(IDXGISwapChain2, GetMaximumFrameLatency, uint32_t, obj *s, uint32_t *n) { *n = 3; return 0; }
+-M(IDXGISwapChain2, GetFrameLatencyWaitableObject, void *, obj *s) { WINAPI64 void *(*f)(void *, int, int, void *) = w64_native_fn("kernel32.dll", "CreateEventA"); return f ? f(0, 1, 1, 0) : 0; }
++M(IDXGISwapChain2, SetMaximumFrameLatency, uint32_t, obj *s, uint32_t n) { return s->priv ? 0 : sw_latency(s, n); } M(IDXGISwapChain2, GetMaximumFrameLatency, uint32_t, obj *s, uint32_t *n) { *n = s->priv ? 3 : s->lat; return s->priv || s->st[16] & 0x40 ? 0 : 0x887a0001u; }
++M(IDXGISwapChain2, GetFrameLatencyWaitableObject, void *, obj *s) { if (!s->priv) return s->st[16] & 0x40 ? sw_wait(s) : 0; WINAPI64 void *(*f)(void *, int, int, void *) = w64_native_fn("kernel32.dll", "CreateEventA"); return f ? f(0, 1, 1, 0) : 0; }
+ M(IDXGISwapChain2, SetSourceSize, uint32_t, obj *s, uint32_t w, uint32_t h) { return 0; } M(IDXGISwapChain2, GetSourceSize, uint32_t, obj *s, uint32_t *w, uint32_t *h) { *w = s->st[0]; *h = s->st[1]; return 0; }
+ M(IDXGISwapChain4, SetHDRMetaData, uint32_t, obj *s, uint32_t t, uint32_t n, void *d) { return 0; }
+ M(IDXGISwapChain3, ResizeBuffers1, uint32_t, obj *s, uint32_t n, uint32_t w, uint32_t h, uint32_t f, uint32_t fl, const uint32_t *m, void **q) { WINAPI64 uint32_t (*r)(obj *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) = (void *)s->vt[13]; return r(s, n, w, h, f, fl); }
 diff --git a/w64/game.m b/w64/game.m
-index c00484b..16e4997 100644
+index c00484b..6cd7b42 100644
 --- a/w64/game.m
 +++ b/w64/game.m
-@@ -1,3 +1,5 @@
+@@ -1,3 +1,8 @@
++#include <stdlib.h>
 +#include <string.h>
-+#define AQMUTE(q,b,n,d) (memset((b)->mAudioData, 0, (b)->mAudioDataByteSize), (AudioQueueEnqueueBuffer)(q,b,n,d))
++/* W64_MUTE=1 (test runs): the program's sound is queued as silence */
++static int aq_muted(void) { static int m = -1; if (m < 0) m = getenv("W64_MUTE") != 0; return m; }
++#define AQMUTE(q,b,n,d) ((aq_muted() ? (void)memset((b)->mAudioData, 0, (b)->mAudioDataByteSize) : (void)0), (AudioQueueEnqueueBuffer)(q,b,n,d))
  /* Controllers (XInput on GameController) and game sound (WASAPI, XAudio2 2.7-2.9, X3DAudio on Core Audio). No ARC. */
  #include "w64.h"
  #import <Foundation/Foundation.h>
-@@ -56,7 +58,7 @@ static uint32_t xstate(uint32_t i, uint32_t *pkt, xpad *o, int guide) {
+@@ -52,11 +57,11 @@ static uint32_t xstate(uint32_t i, uint32_t *pkt, xpad *o, int guide) {
+ static H uint32_t c_qi(com *c, const uint32_t *i, void **o) { if (!o) return 0x80004003u; *o = c; c_add(c); return 0; }
+ static com *mk(void **vt, size_t n) { com *c = calloc(1, n); c->vt = vt; c->ref = 1; return c; }
+ #define UNK F(c_qi), F(c_add), F(c_rel)
+-typedef struct { com c; com ren, clk, vol, svol; AudioQueueRef q; uint32_t al, rate, ch, frames, per; uint8_t *ring; uint32_t rd, fill; uint64_t played; void *ev; int run, shared_ev; pthread_mutex_t m; float v; int32_t mute; int held; uint8_t *tmp; int bits, silence; int cap; com capc; } acl;
++typedef struct { com c; com ren, clk, vol, svol; AudioQueueRef q; uint32_t al, rate, ch, frames, per; uint8_t *ring; uint32_t rd, fill; uint64_t played; void *ev; int run, shared_ev; pthread_mutex_t m; float v; int32_t mute; int held, heard; uint8_t *tmp; int bits, silence; int cap; com capc; } acl;
  #define OF(p, f) ((acl *)((char *)(p) - __builtin_offsetof(acl, f)))
  static void wcb(void *u, AudioQueueRef q, AudioQueueBufferRef b) { acl *a = u; w64_thread_attach(); pthread_mutex_lock(&a->m); uint32_t want = a->per, got = a->run ? (a->fill < want ? a->fill : want) : 0; uint8_t *d = b->mAudioData;
      for (uint32_t k = 0; k < got;) { uint32_t n = got - k, e = a->frames - a->rd; if (n > e) n = e; memcpy(d + k * a->al, a->ring + a->rd * a->al, n * a->al); a->rd = (a->rd + n) % a->frames; k += n; }
 -    memset(d + got * a->al, a->bits == 8 ? 0x80 : 0, (want - got) * a->al); a->fill -= got; a->played += got; pthread_mutex_unlock(&a->m); b->mAudioDataByteSize = want * a->al; AudioQueueEnqueueBuffer(q, b, 0, NULL); if (a->run) sig(a->ev); }
-+    memset(d + got * a->al, a->bits == 8 ? 0x80 : 0, (want - got) * a->al); a->fill -= got; a->played += got; pthread_mutex_unlock(&a->m); b->mAudioDataByteSize = want * a->al; AQMUTE(q, b, 0, NULL); if (a->run) sig(a->ev); }
++    memset(d + got * a->al, a->bits == 8 ? 0x80 : 0, (want - got) * a->al); a->fill -= got; a->played += got; pthread_mutex_unlock(&a->m); b->mAudioDataByteSize = want * a->al; if (!a->heard) for (uint32_t i = 0; i < want * a->al; i++) if (d[i] != (a->bits == 8 ? 0x80 : 0)) { a->heard = 1; fprintf(stderr, "wasapi: first audible sample%s\n", aq_muted() ? " (muted)" : ""); break; } AQMUTE(q, b, 0, NULL); if (a->run) sig(a->ev); }
  /* a filled capture buffer: its frames are appended to the ring; when the program has not read for a while the oldest
     frames give way (Windows marks that as a glitch, AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, on the next packet) */
  static void icb(void *u, AudioQueueRef q, AudioQueueBufferRef b, const AudioTimeStamp *t, UInt32 np, const AudioStreamPacketDescription *pd) {
-@@ -71,16 +73,16 @@ static void icb(void *u, AudioQueueRef q, AudioQueueBufferRef b, const AudioTime
+@@ -71,16 +76,16 @@ static void icb(void *u, AudioQueueRef q, AudioQueueBufferRef b, const AudioTime
          uint32_t wr = (a->rd + a->fill) % a->frames;
          for (uint32_t k = 0; k < n;) { uint32_t m = n - k, e = a->frames - wr; if (m > e) m = e; memcpy(a->ring + wr * a->al, src + k * a->al, m * a->al); wr = (wr + m) % a->frames; k += m; }
          a->fill += n; }
@@ -693,7 +1023,7 @@ index c00484b..16e4997 100644
  static H uint32_t ac_size(acl *a, uint32_t *n) { SND("ac_size"); *n = a->frames; return a->q ? 0 : 0x88890001u; }
  static H uint32_t ac_lat(acl *a, int64_t *n) { SND("ac_lat"); *n = 300000; return 0; }
  static H uint32_t ac_pad(acl *a, uint32_t *n) { SND("ac_pad"); pthread_mutex_lock(&a->m); *n = a->fill; pthread_mutex_unlock(&a->m); return 0; }
-@@ -192,7 +194,7 @@ static void srcmix(xa *x, voice *v) {
+@@ -192,7 +197,7 @@ static void srcmix(xa *x, voice *v) {
      if (x->run && x->master) { ecb(x, 0); voice *l[MAXV], *sm[64]; int n = 0, ns = 0; for (int i = 0; i < x->nv; i++) { voice *v = x->v[i]; if (v->kind == 0) l[n++] = v; else { memset(v->mix, 0, sizeof v->mix); if (v->kind == 1 && ns < 64) sm[ns++] = v; } }
          for (int i = 0; i < n; i++) if (!l[i]->dead) srcmix(x, l[i]); qsort(sm, ns, sizeof *sm, bystage); for (int i = 0; i < ns; i++) if (!sm[i]->dead) vsend(sm[i], sm[i]->mix, QN);
          voice *m = x->master; if (m) { uint32_t c = m->ch; float g = m->vol; for (int i = 0; i < QN; i++) { float *s = m->mix + i * c, L = s[0], R = c > 1 ? s[1] : s[0]; if (c >= 6) { L += .7f * (s[2] + s[4]); R += .7f * (s[2] + s[5]); if (c >= 8) { L += .7f * s[6]; R += .7f * s[7]; } } else if (c == 4) { L += .7f * s[2]; R += .7f * s[3]; } L *= g; R *= g; d[2 * i] = L > 1 ? 1 : L < -1 ? -1 : L; d[2 * i + 1] = R > 1 ? 1 : R < -1 ? -1 : R; } } ecb(x, 1); }
@@ -702,7 +1032,7 @@ index c00484b..16e4997 100644
  #define LK(x) pthread_mutex_lock(&(x)->m)
  #define UL(x) pthread_mutex_unlock(&(x)->m)
  static voice *newv(xa *x, int kind, uint32_t ch, uint32_t rate) { voice *v = 0; for (int i = 0; i < g_ndead; i++) if (g_dead[i]->x == x && x->pass - g_dead[i]->died > 200) { v = g_dead[i]; g_dead[i] = g_dead[--g_ndead]; break; } if (!v) v = malloc(sizeof *v); memset(v, 0, sizeof *v); v->x = x; v->kind = kind; v->ch = ch < 1 ? 1 : ch > 8 ? 8 : ch; v->rate = rate; v->vol = v->ratio = v->ff = v->fq = 1; for (int i = 0; i < 16; i++) v->chv[i] = 1; v->pos = -1; if (x->nv < MAXV) x->v[x->nv++] = v; return v; }
-@@ -233,7 +235,7 @@ static void srcmix(xa *x, voice *v) {
+@@ -233,7 +238,7 @@ static void srcmix(xa *x, voice *v) {
      LK(x); voice *v = newv(x, 0, f[1], rate); v->vt = src_vt; v->tag = tag; v->al = f[6]; v->bits = f[7]; v->flags = fl; v->cb = cb; setdst(v, sends); UL(x); *o = v; return 0; }
  static H uint32_t x_sub(xa *x, voice **o, uint32_t ch, uint32_t rate, uint32_t fl, uint32_t stage, const uint8_t *sends, void *eff) { LK(x); voice *v = newv(x, 1, ch, rate); v->vt = sub_vt; v->flags = fl; v->stage = stage; setdst(v, sends); UL(x); *o = v; return 0; }
  static H uint32_t x_mst(xa *x, voice **o, uint32_t ch, uint32_t rate, uint32_t fl, void *dev, void *eff, uint32_t cat) { if (x->master) return 0x88960001u; LK(x); voice *v = newv(x, 2, ch ? ch : 2, rate ? rate : 48000); v->vt = mst_vt; x->master = v; UL(x); *o = v;
@@ -1100,16 +1430,19 @@ index d090d5f..4173a37 100644
  W64(steamclient64, Breakpad_SteamMiniDumpInit, void, uint32_t a, const char *b, const char *c) {}
  W64(steamclient64, Breakpad_SteamSetAppID, void, uint32_t a) {}
 diff --git a/w64/sys.m b/w64/sys.m
-index 73be0f1..c3cc9af 100644
+index 73be0f1..46c1e1a 100644
 --- a/w64/sys.m
 +++ b/w64/sys.m
-@@ -1,3 +1,5 @@
+@@ -1,3 +1,8 @@
++#include <stdlib.h>
 +#include <string.h>
-+#define AQMUTE(q,b,n,d) (memset((b)->mAudioData, 0, (b)->mAudioDataByteSize), (AudioQueueEnqueueBuffer)(q,b,n,d))
++/* W64_MUTE=1 (test runs): the program's sound is queued as silence */
++static int aq_muted(void) { static int m = -1; if (m < 0) m = getenv("W64_MUTE") != 0; return m; }
++#define AQMUTE(q,b,n,d) ((aq_muted() ? (void)memset((b)->mAudioData, 0, (b)->mAudioDataByteSize) : (void)0), (AudioQueueEnqueueBuffer)(q,b,n,d))
  /* Sound out, sockets, shell folders, random numbers and other small Windows services for 64-bit programs. */
  #include "w64.h"
  #import <Cocoa/Cocoa.h>
-@@ -31,7 +33,7 @@ static void wout_note(wout *o, uint32_t msg, uint8_t *h) {
+@@ -31,7 +36,7 @@ static void wout_note(wout *o, uint32_t msg, uint8_t *h) {
  WM(waveOutPrepareHeader, uint32_t, void *o, uint8_t *h, uint32_t n) { h[24] |= 2; return 0; }
  WM(waveOutUnprepareHeader, uint32_t, void *o, uint8_t *h, uint32_t n) { if (h[24] & 0x10) return 33; h[24] &= ~2; return 0; }
  static uint64_t g_sound; static int g_loud;
@@ -1118,7 +1451,7 @@ index 73be0f1..c3cc9af 100644
  WM(waveOutReset, uint32_t, wout *o) { AudioQueueReset(o->q); return 0; }
  WM(waveOutClose, uint32_t, wout *o) { AudioQueueDispose(o->q, true); wout_note(o, 0x3bc, NULL); free(o); return 0; }
  WM(waveOutGetNumDevs, uint32_t, void) { return 1; }
-@@ -80,7 +82,7 @@ static int have_input(void) {
+@@ -80,7 +85,7 @@ static int have_input(void) {
      uint32_t len; memcpy(&len, h + 8, 4); AudioQueueBufferRef b; if (!len || AudioQueueAllocateBuffer(o->q, len, &b)) return 7;
      b->mUserData = h; uint32_t z = 0; memcpy(h + 12, &z, 4); h[24] = (h[24] | 0x10) & ~1;
      pthread_mutex_lock(&o->m); int full = o->np >= 256; if (!full) o->pend[o->np++] = h; pthread_mutex_unlock(&o->m);

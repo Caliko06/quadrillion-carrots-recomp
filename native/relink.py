@@ -8,7 +8,7 @@ usage: python3 -I -B native/relink.py [steam64.m d3d11.m ...]     (CARROTS_MAP=1
 import concurrent.futures as cf, os, shutil, subprocess, sys
 
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-H, L = f'{R}/build/daisy-src', f'{R}/native/build/daisy'
+H, L = f'{R}/build/daisy-src', os.environ.get('CARROTS_OUT') or f'{R}/native/build/daisy'
 PRE = (os.environ.get('DAISY_BUILD') or f'{H}/build/app_Carrots') + '/pre'   # the lifted objects of the last full build
 
 for n in sys.argv[1:]:

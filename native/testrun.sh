@@ -1,5 +1,5 @@
 #!/bin/bash
-# Muted, bounded run of the native ARM64 build (native/build/daisy), for measurements and screenshots.
+# Muted (W64_MUTE=1), bounded run of the native ARM64 build (native/build/daisy), for measurements and screenshots.
 # The save is copied into the app's own data folder; Steam account writes are no-ops.
 #   native/testrun.sh <label> [seconds-after-window] [input-script]     (input script: see armhost/testrun.sh,
 #   plus: sample <name> <secs> | gpu <name> | cpu <name>)
@@ -9,7 +9,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LABEL="$1"; SECS="${2:-60}"; SCRIPT="${3:-/dev/null}"
 case "$LABEL" in ""|*/*|*..*|.*) echo "bad label"; exit 1 ;; esac
 [ "$SCRIPT" = /dev/null ] || SCRIPT="$(cd "$(dirname "$SCRIPT")" && pwd)/$(basename "$SCRIPT")"
-B="$ROOT/native/build/daisy"; APP="$B/Carrots.app/Contents/MacOS/Carrots"; RUN="$ROOT/build/testruns/native-$LABEL"; T="$ROOT/build/tools"
+B="${CARROTS_BUILD:-$ROOT/native/build/daisy}"; APP="$B/Carrots.app/Contents/MacOS/Carrots"; RUN="$ROOT/build/testruns/native-$LABEL"; T="$ROOT/build/tools"
 [ -x "$APP" ] || { echo "no native app: build it first"; exit 1; }
 mkdir -p "$T" "$ROOT/build/testruns"
 LOCK="$ROOT/build/testruns/.lock"
@@ -23,7 +23,7 @@ rm -rf "$RUN"; mkdir -p "$RUN" "$B/learn"
 SAVE="$B/data/AppData/OWN IT SOLUTIONS/Quadrillion Carrots"; S="${CARROTS_SAVE:-$ROOT/build/save-backup}"
 rm -rf "$SAVE/Game" "$SAVE/Platform"; mkdir -p "$SAVE"; cp -R "$S/Game" "$S/Platform" "$SAVE/"
 rm -f "$B/data/Player.log"
-env W64_ROOT="$B/data" W64_LEARN_DIR="$B/learn" W64_NOALERT=1 W64_MISSING=1 SteamAppId=5152560 SteamGameId=5152560 \
+env W64_MUTE=1 W64_ROOT="$B/data" W64_LEARN_DIR="$B/learn" W64_NOALERT=1 W64_MISSING=1 SteamAppId=5152560 SteamGameId=5152560 \
   CARROTS_STEAM_READONLY=1 W64_ARGS="${CARROTS_ARGS:--force-d3d11},-logFile,C:\\daisy\\Player.log" \
   CARROTS_PERF="$RUN/perf.log" DYLD_INSERT_LIBRARIES="$T/perf.dylib" "$APP" > "$RUN/run.log" 2>&1 &
 PID=$!
