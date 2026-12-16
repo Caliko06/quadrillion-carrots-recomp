@@ -1,0 +1,15 @@
+# Standard benchmark, same path every run: Continue from the main menu, look around, walk. Run: testrun.sh <label> 82 armhost/tools/bench.input
+19 key 36
+38 shot start
+40 drag 8 0 90
+43 drag -8 0 180
+48 key 13 1500
+51 drag 12 0 120
+55 key 1 1500
+58 shot mid
+60 drag 6 2 200
+66 key 0 1200
+69 key 2 1200
+72 drag -10 -2 150
+77 shot end
+79 ram loaded
