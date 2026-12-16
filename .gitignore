@@ -1,3 +1,5 @@
 /game/
 /*.app/
-/build/
+build/
+/compatibility/logs/
+/compatibility/screens/
