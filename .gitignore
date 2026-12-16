@@ -3,3 +3,6 @@
 build/
 /compatibility/logs/
 /compatibility/screens/
+/compatibility/runtime/
+/compatibility/prefix/
+__pycache__/
