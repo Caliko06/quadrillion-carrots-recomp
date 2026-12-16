@@ -26,7 +26,7 @@ if not app.exists():
     run('cp','-c',out/'stock/Resources/unity default resources',out/'resources.tmp')
     (out/'resources.tmp').replace(data/'Resources/unity default resources')
 run(root/'build/shaders/venv/bin/python',here/'metal.py',*sys.argv[1:])
-run(sys.executable,here/'picture.py',data,'50','fsr')   # 60 fps on a base M4 at 4K (32 at 100); the interface stays at full resolution and the game's Render Scale option raises it
+run(sys.executable,here/'picture.py',data,'100','auto')   # the original picture. 50 fsr: the scene at half size per side, 32 -> 59 fps at 4K on a base M4, softer foliage
 guest.mkdir(exist_ok=True)
 for name in ['GameAssembly.dll','baselib.dll']:
     clone(root/'game'/name,guest/name)
@@ -90,7 +90,7 @@ def link():
     P('GameAssembly.dylib').replace(contents/'Frameworks/GameAssembly.dylib')
     run('codesign','-fs','-',contents/'Frameworks/GameAssembly.dylib')
 
-if not P('signatures.inc').exists():
+if not P('signatures.inc').exists() or P('signatures.inc').stat().st_mtime<max((here/f).stat().st_mtime for f in ('signatures.py','abi.py')):   # an old table silently leaves bools dirty
     link()
     run('env',f'W64_ROOT={guest}','W64_EAGER=1','W64_MUTE=1','W64_NOALERT=1',
         'CARROTS_STEAM_READONLY=1',sys.executable,here/'signatures.py')

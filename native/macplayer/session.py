@@ -34,7 +34,7 @@ def report(path):
     s=load(path); F=s['frames']; E=s['events']; R=dict(file=str(path),start=time.strftime('%F %T',time.localtime(s['wall'])))
     if not F: R['end']='no frame was drawn'; return s,R
     alive=subprocess.run(['ps','-p',str(s['pid']),'-o','comm='],capture_output=True,text=True).stdout
-    R['end']='still open' if 'UnityPlayer' in alive else 'closed normally' if s['clean'] else f'ENDED ABRUPTLY {s["beat"]-s["up"]:.1f} s after the start'
+    R['end']='still open' if 'UnityPlayer' in alive else 'closed normally' if s['clean'] or any(e[4].startswith(b'Application::Quit') for e in E[-400:]) else f'ENDED ABRUPTLY {s["beat"]-s["up"]:.1f} s after the start'
     R['minutes']=round((F[-1]['start']-F[0]['start'])/60,2); P=s['period']
     front=[(e[0],struct.unpack_from('<i',e[4])[0]) for e in E if e[2]==4]
     def away(t): k=bisect.bisect(front,(t,9))-1; return k>=0 and not front[k][1]

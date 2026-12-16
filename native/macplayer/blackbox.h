@@ -100,5 +100,6 @@ static void box_install(void){
     class_replaceMethod(NSApp.class,@selector(sendEvent:),imp_implementationWithBlock(^(id a,NSEvent *v){ box_input(v); send(a,@selector(sendEvent:),v); }),method_getTypeEncoding(q));
     for(int on=0;on<2;on++) [NSNotificationCenter.defaultCenter addObserverForName:on?NSApplicationDidBecomeActiveNotification:NSApplicationDidResignActiveNotification object:nil queue:nil usingBlock:^(NSNotification *z){ BoxEvent *e=box_event(BOX_FOCUS); e->i[0]=on; }];
     [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillTerminateNotification object:nil queue:nil usingBlock:^(NSNotification *z){ box.h->clean=1; }];
+    atexit_b(^{ box.h->clean=1; });
     pthread_t t; pthread_create(&t,NULL,box_watch,NULL);
 }
