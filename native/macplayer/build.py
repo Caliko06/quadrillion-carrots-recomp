@@ -48,7 +48,7 @@ if icon.exists(): run('cp',icon,contents/'Resources')
     CFBundleIdentifier='local.quadrillion-carrots.mac', CFBundleIconFile='QuadrillionCarrots',
     CFBundleShortVersionString='1.0', CFBundleVersion='1', LSMinimumSystemVersion='14.0',
     LSApplicationCategoryType='public.app-category.games', LSSupportsGameMode=True, GCSupportsGameMode=True,
-    NSPrincipalClass='PlayerApplication', NSHighResolutionCapable=True)))
+    NSPrincipalClass='PlayerApplication', NSHighResolutionCapable=False)))
 run('codesign','-fs','-',contents/'MacOS/UnityPlayer')
 for f in ['loader.c','a64glue.c','d9glue.m']:
     path = src/'w64'/f
@@ -81,17 +81,23 @@ pe.parse_data_directories([0])
 names={s.name.decode():s.address for s in pe.DIRECTORY_ENTRY_EXPORT.symbols if s.name and s.name.startswith(b'il2cpp_')}
 def boolean(name):
     return ('_is_' in name and name != 'il2cpp_string_is_interned') or '_has_' in name or '_try_' in name or name=='il2cpp_type_equals'
-P('api.inc').write_text(''.join(f'API({name}, {addr:#x}, {int(boolean(name))})\n' for name,addr in names.items()))
-P('exports').write_text(''.join('_'+n+'\n' for n in names))
+api_txt=''.join(f'API({name}, {addr:#x}, {int(boolean(name))})\n' for name,addr in names.items())
+if not P('api.inc').exists() or P('api.inc').read_text()!=api_txt: P('api.inc').write_text(api_txt)
+exp_txt=''.join('_'+n+'\n' for n in names)
+if not P('exports').exists() or P('exports').read_text()!=exp_txt: P('exports').write_text(exp_txt)
 fw='Cocoa Metal QuartzCore IOSurface OpenGL AudioToolbox CoreAudio GameController Security'
+ga = contents/'Frameworks/GameAssembly.dylib'
 def link():
     run('clang','-arch','arm64','-dynamiclib','-O2','-g','-Isrc','-I.',here/'bridge.c',here/'unwind.cpp','-lc++',*objects,
         *[a for f in fw.split() for a in ('-framework',f)],'-Wl,-w,-x,-exported_symbols_list,exports','-o','GameAssembly.dylib')
-    P('GameAssembly.dylib').replace(contents/'Frameworks/GameAssembly.dylib')
-    run('codesign','-fs','-',contents/'Frameworks/GameAssembly.dylib')
+    P('GameAssembly.dylib').replace(ga)
+    run('codesign','-fs','-',ga)
 
 if not P('signatures.inc').exists() or P('signatures.inc').stat().st_mtime<max((here/f).stat().st_mtime for f in ('signatures.py','abi.py')):   # an old table silently leaves bools dirty
     link()
     run('env',f'W64_ROOT={guest}','W64_EAGER=1','W64_MUTE=1','W64_NOALERT=1',
         'CARROTS_STEAM_READONLY=1',sys.executable,here/'signatures.py')
-link()
+deps = [here/'bridge.c', here/'unwind.cpp', P('signatures.inc'), P('api.inc'), P('exports'), *objects]
+if not ga.exists() or ga.stat().st_mtime < max(d.stat().st_mtime for d in deps):
+    link()
+run('codesign','-fs','-',contents/'Frameworks/Startup.dylib',contents/'MacOS/Carrots')

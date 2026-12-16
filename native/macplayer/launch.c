@@ -42,10 +42,13 @@ int main(int argc,char **argv){
     if(more) insert=join(join(insert,":"),more);
     setenv("DYLD_INSERT_LIBRARIES",insert,1);
     char *player=join(contents,"/MacOS/UnityPlayer");
-    // The display's real pixels: text and icons are drawn one to one. The 3D scene is scaled on its own (picture.py).
+    // Render at logical display resolution capped at 1080p for locked 60 fps with original 100% URP scale (no 4K/FSR tradeoff).
     CGDisplayModeRef mode=CGDisplayCopyDisplayMode(CGMainDisplayID()); char width[16],height[16];
-    snprintf(width,sizeof width,"%zu",mode?CGDisplayModeGetPixelWidth(mode):1920);
-    snprintf(height,sizeof height,"%zu",mode?CGDisplayModeGetPixelHeight(mode):1080);
+    size_t w=mode?CGDisplayModeGetWidth(mode):1920, h=mode?CGDisplayModeGetHeight(mode):1080;
+    if(mode) CGDisplayModeRelease(mode);
+    if(w>1920){ h=(h*1920)/w; w=1920; }
+    snprintf(width,sizeof width,"%zu",w);
+    snprintf(height,sizeof height,"%zu",h);
     char *fixed[]={player,"-logFile",(char *)log,"-force-metal","-disable-crash-handler",
         "-screen-fullscreen","1","-screen-width",width,"-screen-height",height};
     int k=sizeof fixed/sizeof *fixed;

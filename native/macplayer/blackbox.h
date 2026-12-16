@@ -61,6 +61,7 @@ static void *box_watch(void *x){
 // Flicker: four frames in a row each second, 64x36 points. A spot that goes A B A B is flicker; motion never comes back like that.
 enum {BOX_W=64,BOX_H=36};
 static void box_look(id<MTLCommandBuffer> b,id<CAMetalDrawable> d,int n){
+    static int on=-1; if(on<0) on=getenv("MAC_FLICKER")!=NULL; if(!on) return;
     static id<MTLComputePipelineState> p; static id<MTLBuffer> r[4]; static int off,group; int k=n%60; if(!box.h||off||k>3) return;
     id<MTLTexture> t=d.texture; if(!(t.usage&MTLTextureUsageShaderRead)){ if(d.layer.framebufferOnly) d.layer.framebufferOnly=NO; return; }
     if(!p){ NSError *e=nil; id<MTLLibrary> l=[t.device newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal; kernel void look(texture2d<float> t [[texture(0)]],device float *o [[buffer(0)]],uint2 i [[thread_position_in_grid]]){"
