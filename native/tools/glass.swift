@@ -78,7 +78,7 @@ Task {
             }
         }
         try await Task.sleep(nanoseconds: 300_000_000)
-        try await stream.stopCapture()
+        try? await stream.stopCapture()   // sometimes -3808 "already stopped"; the samples are still good
         sink.lock.lock(); let frames = sink.frames; sink.lock.unlock()
         var text = frames.map { String(format: "F %.3f %d %.3f", $0.t, $0.status, $0.diff) }
         text += events.map { String(format: "E %.3f", $0) }

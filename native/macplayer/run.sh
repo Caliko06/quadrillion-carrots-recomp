@@ -1,10 +1,11 @@
 #!/bin/bash
 set -eu
 cd "$(dirname "$0")/../../build/macplayer"
-if pgrep -x UnityPlayer >/dev/null || pgrep -f '^([^ ]*/)?UnityPlayer\.app/Contents/MacOS/UnityPlayer|^[^ ]*/Carrots\.app/Contents/MacOS/Carrots|^[^ ]*Quadrillion_Carrots\.exe' >/dev/null; then echo "jugador activo"; exit 1; fi
+# one game at a time on this machine (GPU, Steam): wait for the turn
 lock=../testruns/.lock
 mkdir -p ../testruns
-mkdir "$lock" || exit 2
+busy(){ pgrep -x UnityPlayer >/dev/null || pgrep -f '^[^ ]*/Carrots\.app/Contents/MacOS/Carrots|^[^ ]*Quadrillion_Carrots\.exe' >/dev/null; }
+until ! busy && mkdir "$lock" 2>/dev/null; do sleep 2; done
 echo "macplayer pid=$$" > "$lock/owner"
 # kill -9 during SteamAPI_Init can wedge the Steam client (no game starts until Steam restarts): TERM first, then wait
 stop(){ kill "$1" 2>/dev/null || return 0; for _ in 1 2 3 4 5; do kill -0 "$1" 2>/dev/null || return 0; sleep 1; done; kill -9 "$1" 2>/dev/null || true; }
@@ -23,10 +24,11 @@ if [ "${MAC_FARM:-0}" = 1 ]; then
     done
 fi
 : >player.log
+# the app's own launcher (launch.c) with the tests' folders; sound is mixed and measured but never reaches the speakers
 export DAISY_STEAMCLIENT="$HOME/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamclient.dylib"
-export HOME="$PWD/home" CFFIXED_USER_HOME="$PWD/home" W64_ROOT="$PWD/data" W64_NOALERT=1 W64_MUTE=1 W64_EAGER=1 SteamAppId=5152560 SteamGameId=5152560 CARROTS_STEAM_READONLY=1
+export HOME="$PWD/home" CFFIXED_USER_HOME="$PWD/home" W64_ROOT="$PWD/data" W64_MUTE=1 MAC_LOG="$PWD/player.log"
 ulimit -c 0
-DYLD_INSERT_LIBRARIES="$PWD/mute.dylib" ./UnityPlayer.app/Contents/MacOS/UnityPlayer -logFile "$PWD/player.log" -force-metal -noaudio -disable-crash-handler -screen-fullscreen 0 -screen-width "${MAC_WIDTH:-960}" -screen-height "${MAC_HEIGHT:-540}" "$@" >run.log 2>&1 &
+./UnityPlayer.app/Contents/MacOS/Carrots -screen-fullscreen "${MAC_FULL:-1}" -screen-width "${MAC_WIDTH:-1920}" -screen-height "${MAC_HEIGHT:-1080}" "$@" >run.log 2>&1 &
 pid=$!
 echo "$pid" >pid
 
@@ -53,7 +55,12 @@ for ((i=0;i<${SECONDS_LIMIT:-32};i++)); do
             if [ -n "${MAC_GLASS:-}" ]; then   # what reaches the display (native/tools/glass.swift), seconds per mode
                 for m in still pan latency; do ../tools/glass "$pid" "glass-$m.tsv" "$m" "$MAC_GLASS" | tee "glass-$m.txt"; done
                 for _ in 1 2 3; do ioreg -r -d 1 -w 0 -c IOAccelerator | grep -o '"Device Utilization %"=[0-9]*'; sleep 1; done
-                footprint "$pid" | sed -n 2p; capture end
+                footprint "$pid" | sed -n 2p; grep 'sound t=' player.log run.log | tail -3; capture end
+            fi
+            if [ -n "${MAC_WALK:-}" ]; then   # seconds of walking through the plants while turning
+                end=$((SECONDS+MAC_WALK))
+                while [ $SECONDS -lt $end ]; do ./ginput "$pid" key 13 5000; ./ginput "$pid" key 49 100; ./ginput "$pid" key 2 1500; done >/dev/null 2>&1 &
+                ../tools/glass "$pid" glass-walk.tsv pan "$MAC_WALK" | tee glass-walk.txt; wait $! || true; capture walk
             fi
             state=farm
             break

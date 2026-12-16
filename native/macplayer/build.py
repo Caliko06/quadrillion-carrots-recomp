@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Link the local lifted Windows runtime into the official ARM64 player."""
-import concurrent.futures, os, pathlib, subprocess, pefile, sys
+import concurrent.futures, os, pathlib, plistlib, subprocess, pefile, sys
 P = pathlib.Path
 here = P(__file__).resolve().parent
 root = here.parents[1]
@@ -38,7 +38,16 @@ local = out/'home/Library/Application Support/OWN IT SOLUTIONS/Quadrillion Carro
 local.mkdir(parents=True, exist_ok=True)
 for folder in ('Game','Platform'):
     clone(root/'build/save-backup'/folder, local/folder)
-run('clang','-dynamiclib',here/'bootstrap.m','-framework','Cocoa','-framework','AudioUnit','-o','mute.dylib')
+run('clang','-dynamiclib',here/'bootstrap.m','-framework','Cocoa','-framework','AudioUnit','-framework','Metal','-o',contents/'Frameworks/Startup.dylib')
+run('clang','-O2',here/'launch.c','-o',contents/'MacOS/Carrots')
+icon = root/'Quadrillion Carrots.app/Contents/Resources/QuadrillionCarrots.icns'
+if icon.exists(): run('cp',icon,contents/'Resources')
+(contents/'Info.plist').write_bytes(plistlib.dumps(dict(
+    CFBundleExecutable='Carrots', CFBundleName='Quadrillion Carrots', CFBundlePackageType='APPL',
+    CFBundleIdentifier='local.quadrillion-carrots.mac', CFBundleIconFile='QuadrillionCarrots',
+    CFBundleShortVersionString='1.0', CFBundleVersion='1', LSMinimumSystemVersion='14.0',
+    LSApplicationCategoryType='public.app-category.games', LSSupportsGameMode=True, GCSupportsGameMode=True,
+    NSPrincipalClass='PlayerApplication', NSHighResolutionCapable=True)))
 run('codesign','-fs','-',contents/'MacOS/UnityPlayer')
 for f in ['loader.c','a64glue.c','d9glue.m']:
     path = src/'w64'/f

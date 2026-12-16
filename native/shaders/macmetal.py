@@ -29,7 +29,8 @@ import dxbc
 FUNC = 'xlatMtlMain'
 D3D_VS, D3D_PS = (15, 16), (17, 18)
 METAL_VS, METAL_FS = 23, 24
-FLAGS = 0x25 | 0x80   # official 6000.6 programs carry 0x25 (bit 2: no buffer upgrade pass); 0x80: no fast math (0xc2ff54)
+FLAGS = 0x25   # what official 6000.6 programs carry (bit 2: no buffer upgrade pass)
+STRICT = 0x80  # no fast math (0xc2ff54). Not used: it cost 2.5 ms of GPU per frame (17.0 -> 14.5) for the same picture
 FLAG_REMAP = 0x20     # source reads rp_output_remap_mask or rp_input_remap_mask
 # Unity ShaderChannel -> D3D semantic (the D3D11 channel target is a fixed function of the source channel)
 CHANNEL_SEMANTIC = {0: ('POSITION', 0), 1: ('NORMAL', 0), 2: ('TANGENT', 0), 3: ('COLOR', 0),
@@ -276,6 +277,73 @@ def fnv(b):
     return h
 
 
+CHUNK = 1 << 20   # Unity decompresses a chunk the first time one of its records is needed and keeps it in memory
+
+
+def replace_blob(t, records):
+    """make Metal the only platform of a Shader typetree: its records in chunks, the D3D11 variants removed.
+    One chunk per shader cost 3 GB of memory in the game (895 MB for Lit alone)"""
+    import lz4.block
+    entries, chunks, body = [], [], bytearray()
+    start = 4 + 12 * len(records)   # chunk 0 begins with the table; offsets count from the start of their own chunk
+    for b in records:
+        if body and len(body) + len(b) > CHUNK: chunks.append(bytes(body)); body = bytearray(); start = 0
+        entries.append((start + len(body), len(b), len(chunks))); body += b; body += b'\0' * (-len(body) & 3)
+    chunks.append(bytes(body))
+    chunks[0] = struct.pack('<I', len(records)) + b''.join(struct.pack('<III', *e) for e in entries) + chunks[0]
+    packed = [lz4.block.compress(c, mode='high_compression', store_size=False) for c in chunks]
+    offsets, at = [], 0
+    for c in packed: offsets.append(at); at += len(c)
+    pi = t['platforms'].index(14) if 14 in t['platforms'] else t['platforms'].index(4)
+    if 'stageCounts' in t and len(t['stageCounts']) == len(t['platforms']): t['stageCounts'] = [t['stageCounts'][pi]]
+    t['platforms'] = [14]; t['offsets'] = [offsets]
+    t['compressedLengths'] = [[len(c) for c in packed]]; t['decompressedLengths'] = [[len(c) for c in chunks]]
+    data = b''.join(packed)
+    t['compressedBlob'] = list(data) if isinstance(t['compressedBlob'], list) else data
+    for ss in t['m_ParsedForm']['m_SubShaders']:
+        for ps in ss['m_Passes']:
+            for stage, prog in ps.items():
+                if not stage.startswith('prog') or not isinstance(prog, dict) or 'm_PlayerSubPrograms' not in prog: continue
+                for grp, pbi in zip(prog['m_PlayerSubPrograms'], prog['m_ParameterBlobIndices']):
+                    keep = [(e, b) for e, b in zip(grp, pbi) if e['m_GpuProgramType'] in (METAL_VS, METAL_FS)]
+                    grp[:] = [e for e, _ in keep]; pbi[:] = [b for _, b in keep]
+
+
+def relaxed(record):
+    """clear STRICT in a Metal program record (parameter blocks have no Metal header and pass through)"""
+    at = record.find(struct.pack('<I', blob.METAL_MAGIC))
+    if at < 0: return record
+    flags, = struct.unpack_from('<I', record, at + 0x24); b = bytearray(record)
+    struct.pack_into('<I', b, at + 0x24, flags & ~STRICT); return bytes(b)
+
+
+def slim(src, dst):
+    """rewrite already converted assets with replace_blob, without translating again"""
+    import UnityPy
+    from census import segments
+    env = UnityPy.load(str(src))
+    for obj in env.objects:
+        if obj.class_id == 55640938: warmup(obj)
+        if obj.type.name != 'Shader': continue
+        t = obj.read_typetree()
+        if 14 not in t['platforms']: continue
+        segs = list(segments(t, t['platforms'].index(14)))
+        replace_blob(t, [relaxed(segs[c][o:o + n]) for o, n, c in blob.records(segs[0])])
+        obj.save_typetree(t)
+    dst.parent.mkdir(parents=True, exist_ok=True); dst.write_bytes(env.file.save())
+    print(dst, src.stat().st_size >> 20, '->', dst.stat().st_size >> 20, 'MB', flush=True)
+
+
+def warmup(obj):
+    """retarget the game's GraphicsStateCollection (what its loading screen prepares) from WindowsPlayer/Direct3D11 to
+    OSXPlayer/Metal: without one for this platform the game skips the step and shaders compile in the middle of play"""
+    raw = bytes(obj.get_raw_data()); n, = struct.unpack_from('<I', raw); at = 4 + (n + 3 & ~3)
+    version, device, platform = struct.unpack_from('<III', raw, at)   # Transfer 0xda2178: +0x21c, +0x214, +0x218
+    if (device, platform) != (2, 2): return False
+    obj.set_raw_data(raw[:at] + struct.pack('<III', version, 16, 1) + raw[at + 12:])
+    return True
+
+
 class Converter:
     def __init__(s, used=None, log=None):
         s.cache = {}; s.stats = Counter(); s.used = used; s.fail = Counter(); s.log = log; s.pairs = []
@@ -344,19 +412,7 @@ class Converter:
                         grp.extend(new); pbi.extend(newp)
                     for k in ('_d3d_slot', '_d3d_cb'): prog['m_CommonParameters'].pop(k, None)
         if not out: return False
-        table = struct.pack('<I', len(out)); off = 4 + 12 * len(out); body = bytearray()
-        for b in out:
-            table += struct.pack('<III', off + len(body), len(b), 0); body += b
-            body += b'\0' * (-len(body) & 3)
-        seg = bytes(table) + bytes(body)
-        # record offsets are relative to segment 0 start: table then records
-        comp = lz4.block.compress(seg, mode='high_compression', store_size=False)
-        blobb = bytes(t['compressedBlob'])
-        t['platforms'].append(14)
-        t['offsets'].append([len(blobb)]); t['compressedLengths'].append([len(comp)]); t['decompressedLengths'].append([len(seg)])
-        t['compressedBlob'] = list(blobb + comp) if isinstance(t['compressedBlob'], list) else blobb + comp
-        for key in ('stageCounts',):
-            if key in t and len(t[key]) == len(t['platforms']) - 1: t[key].append(t[key][pi])
+        replace_blob(t, out)
         return True
 
     def compute(s, t):
@@ -408,6 +464,7 @@ def convert(data, out, used=None, files=None):
         if files and str(rel) not in files: continue
         env = UnityPy.load(str(path)); changed = 0
         for obj in env.objects:
+            if obj.class_id == 55640938: changed += warmup(obj)   # GraphicsStateCollection
             if obj.type.name not in ('Shader', 'ComputeShader'): continue
             t = obj.read_typetree()
             if (conv.shader if obj.type.name == 'Shader' else conv.compute)(t):
@@ -426,9 +483,11 @@ if __name__ == '__main__':
     sub = ap.add_subparsers(dest='cmd', required=True)
     c = sub.add_parser('convert'); c.add_argument('data', type=Path); c.add_argument('out', type=Path)
     c.add_argument('--used', type=Path); c.add_argument('--files', nargs='*')
+    m = sub.add_parser('slim'); m.add_argument('src', type=Path); m.add_argument('dst', type=Path)
     o = sub.add_parser('one'); o.add_argument('dxbc', type=Path); o.add_argument('out', type=Path)
     a = ap.parse_args()
-    if a.cmd == 'one':
+    if a.cmd == 'slim': slim(a.src, a.dst)
+    elif a.cmd == 'one':
         b = a.dxbc.read_bytes(); kind = dxbc.Shader(b).kind
         text, bind, flags = translate(b, kind, dict(cbs={}, common_cbs={}, tex={}, bufs=set(), common_bufs=set(), common_buf_slot={}, uavs=set(), inline={}))
         a.out.write_text(text)
