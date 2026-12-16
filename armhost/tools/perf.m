@@ -1,6 +1,7 @@
 // Frame instrumentation injected next to the shim by testrun.sh. CARROTS_PERF=<file>, one line per event:
 //   P <cpu_s> <presented_s>   one presented frame (presented_s = when it reached the display, 0 if dropped)
 //   C <gpu_start_s> <gpu_end_s>   one command buffer's GPU interval
+//   V <texture_format> <view_format> <has_PixelFormatView>   a view that reinterprets the pixel format
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
@@ -29,6 +30,33 @@ static IMP swap(Class c, SEL sel, id block) {
     return original;
 }
 
+static void view(id<MTLTexture> t, MTLPixelFormat f) {
+    if (f != t.pixelFormat)
+        fprintf(out, "V %lu %lu %d\n", (unsigned long)t.pixelFormat, (unsigned long)f,
+                (t.usage & MTLTextureUsagePixelFormatView) != 0);
+}
+
+static void hook_views(id<MTLDevice> dev) {
+    id<MTLTexture> t = [dev newTextureWithDescriptor:[MTLTextureDescriptor
+        texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:4 height:4 mipmapped:NO]];
+    Class cls = object_getClass(t);
+    [t release];
+    static IMP plain, ranged, swizzled;
+    plain = swap(cls, @selector(newTextureViewWithPixelFormat:), ^id(id<MTLTexture> x, MTLPixelFormat f) {
+        view(x, f);
+        return ((id (*)(id, SEL, MTLPixelFormat))plain)(x, @selector(newTextureViewWithPixelFormat:), f); });
+    ranged = swap(cls, @selector(newTextureViewWithPixelFormat:textureType:levels:slices:),
+        ^id(id<MTLTexture> x, MTLPixelFormat f, MTLTextureType ty, NSRange l, NSRange s) {
+        view(x, f);
+        return ((id (*)(id, SEL, MTLPixelFormat, MTLTextureType, NSRange, NSRange))ranged)(
+            x, @selector(newTextureViewWithPixelFormat:textureType:levels:slices:), f, ty, l, s); });
+    swizzled = swap(cls, @selector(newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:),
+        ^id(id<MTLTexture> x, MTLPixelFormat f, MTLTextureType ty, NSRange l, NSRange s, MTLTextureSwizzleChannels z) {
+        view(x, f);
+        return ((id (*)(id, SEL, MTLPixelFormat, MTLTextureType, NSRange, NSRange, MTLTextureSwizzleChannels))swizzled)(
+            x, @selector(newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:), f, ty, l, s, z); });
+}
+
 // Only the process that renders installs the command buffer hooks, so the others stay untouched.
 static void hook_commands(id<MTLDevice> dev) {
     id<MTLCommandQueue> q = [dev newCommandQueue];
@@ -42,6 +70,7 @@ static void hook_commands(id<MTLDevice> dev) {
     present_at = swap(cls, @selector(presentDrawable:atTime:), ^(id cb, id d, double t) {
         presented(d); ((void (*)(id, SEL, id, double))present_at)(cb, @selector(presentDrawable:atTime:), d, t); });
     [q release];
+    hook_views(dev);
 }
 
 __attribute__((constructor)) static void install(void) {

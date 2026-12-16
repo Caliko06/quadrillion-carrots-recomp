@@ -30,12 +30,6 @@ R="$B/runtime/install"
 RUN="$ROOT/build/testruns/$LABEL"
 T="$ROOT/build/tools"
 mkdir -p "$T" "$ROOT/build/testruns"
-for s in findwin ginput uptime; do
-  [ "$T/$s" -nt "$ROOT/armhost/tools/$s.swift" ] || swiftc -O -o "$T/$s" "$ROOT/armhost/tools/$s.swift"
-done
-"$ROOT/armhost/tools/steam_readonly.sh" >/dev/null
-[ "$T/perf.dylib" -nt "$ROOT/armhost/tools/perf.m" ] || clang -arch arm64 -dynamiclib -O2 -fno-objc-arc \
-  -framework Metal -framework QuartzCore -framework Foundation -o "$T/perf.dylib" "$ROOT/armhost/tools/perf.m"
 
 LOCK="$ROOT/build/testruns/.lock"
 for i in $(seq 240); do
@@ -45,9 +39,16 @@ for i in $(seq 240); do
 done
 echo "$LABEL pid=$$" > "$LOCK/owner"
 trap 'rm -rf "$LOCK"' EXIT
-if pgrep -f 'Quadrillion_Carrots\.exe' >/dev/null; then
+# Wine processes show as "Z:\\...\\game.exe" or ".../bin/wine ...": a shell that only mentions the name is not a game.
+if pgrep -f '^([A-Za-z]:\\|[^ ]*/wine[0-9]* ).*Quadrillion_Carrots\.exe' >/dev/null; then
   echo "a game is already running (someone may be playing): not measuring over it"; exit 3
 fi
+for s in findwin ginput uptime; do
+  [ "$T/$s" -nt "$ROOT/armhost/tools/$s.swift" ] || swiftc -O -o "$T/$s" "$ROOT/armhost/tools/$s.swift"
+done
+"$ROOT/armhost/tools/steam_readonly.sh" >/dev/null
+[ "$T/perf.dylib" -nt "$ROOT/armhost/tools/perf.m" ] || clang -arch arm64 -dynamiclib -O2 -fno-objc-arc \
+  -framework Metal -framework QuartzCore -framework Foundation -o "$T/perf.dylib" "$ROOT/armhost/tools/perf.m"
 
 rm -rf "$RUN"; mkdir -p "$RUN"
 cp -cR "$B/prefix" "$RUN/prefix"

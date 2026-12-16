@@ -16,14 +16,21 @@ if len(shown) < 2:
     print("no frames captured: see perf.log")
     sys.exit()
 
-busy, i, rows = [], 0, []  # rows: (seconds after window, interval ms, gpu busy ms in that interval)
+busy = []  # union of the GPU intervals
+for start, end in gpu:
+    if busy and start <= busy[-1][1]:
+        busy[-1][1] = max(busy[-1][1], end)
+    else:
+        busy.append([start, end])
+
+i, rows = 0, []  # rows: (seconds after window, interval ms, GPU busy ms inside that interval)
 for (c0, p0), (c1, p1) in zip(shown, shown[1:]):
-    total, end = 0.0, c0
-    while i < len(gpu) and gpu[i][0] < c1:
-        s, e = gpu[i]
-        total += max(0.0, e - max(s, end))
-        end = max(end, e)
+    while i < len(busy) and busy[i][1] <= c0:
         i += 1
+    total, k = 0.0, i
+    while k < len(busy) and busy[k][0] < c1:
+        total += max(0.0, min(busy[k][1], c1) - max(busy[k][0], c0))
+        k += 1
     rows.append((c1 - t0, (p1 - p0) * 1000, total * 1000))
 
 
