@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Route ntdll's x64 syscall stubs to their ARM64EC entries in the isolated runtime.
 
-Each stub is: mov r10,rcx; mov eax,ID; test byte [0x7ffe0308],1; jne; syscall; ret; int 2e; ret
-This Wine build has no KUSER_SHARED_DATA at 0x7ffe0000 (it lives at 0x17ffe0000), so the test
-faults. Only the 8-byte test is replaced, by `jmp rel32` to the ARM64EC function that the DLL's own
-CHPE redirection table pairs with the stub: the same tail jump the .hexpthk thunks use.
-The syscall ID stays in place because FEX may read it. Original kept as ntdll.dll.orig.
+Each 32-byte stub is: mov r10,rcx; mov eax,ID; test byte [0x7ffe0308],1; jne; syscall; ret;
+int 2e; ret; 8 bytes of padding. This Wine build has no KUSER_SHARED_DATA at 0x7ffe0000 (it lives
+at 0x17ffe0000), so the test faults. The 8-byte test becomes `jmp +0xe` into the padding, which
+gets `jmp rel32` to the ARM64EC function that the DLL's own CHPE redirection table pairs with the
+stub: the same tail jump the .hexpthk thunks use.
+arm64x_check_call recognises stubs by comparing bytes +0..+0x17 with a template in .text, so those
+bytes stay identical in every stub and the template (ID 0) gets the same 8-byte change.
+Original kept as ntdll.dll.orig.
 
   patch_ntdll.py <build/fex>            patch (idempotent)
   patch_ntdll.py <build/fex> --restore  put the original back
@@ -14,6 +17,8 @@ import os, shutil, struct, sys
 from pathlib import Path
 
 TAIL = bytes.fromhex("f604250803fe7f01" "7503" "0f05" "c3" "cd2e" "c3")
+
+SKIP = bytes.fromhex("eb0e" "cccccccccccc")
 
 
 def patch(data):
@@ -49,9 +54,15 @@ def patch(data):
         thunk = u32(t - 4)
         assert kind(src) == 2 and kind(dst) == 1 and thunk & 3 == 1 and kind(dst + (thunk & ~3)) == 1, hex(src)
         wrappers += u32(t) != 0xD2800008 | ident << 5
-        d[o + 8:o + 16] = b"\xe9" + struct.pack("<i", dst - (src + 13)) + b"\xcc" * 3
+        assert not any(d[o + 24:o + 32]), hex(src)
+        d[o + 8:o + 16] = SKIP
+        d[o + 24:o + 32] = b"\xe9" + struct.pack("<i", dst - (src + 29)) + b"\xcc" * 3
         done += 1
-    assert done == stubs and TAIL not in d and wrappers in (0, 18), f"patched {done} of {stubs}, {wrappers} wrappers"
+    if stubs:
+        assert (done, wrappers, d.count(TAIL)) == (stubs - 1, 18, 1), (done, stubs, wrappers)
+        o = d.index(TAIL)
+        assert d[o - 8:o] == b"\x4c\x8b\xd1\xb8\0\0\0\0"  # the arm64x_check_call template
+        d[o:o + 8] = SKIP
     return bytes(d), done
 
 
