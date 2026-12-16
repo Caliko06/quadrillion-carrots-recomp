@@ -49,6 +49,7 @@ static void log_pipelines(void){
 
 #include <os/lock.h>
 #include "shadercache.h"
+#include "metalopt.h"
 #include "input.h"
 #include "pacing.h"
 
@@ -73,7 +74,9 @@ static int launch(int argc,const char **argv){
         input_install();
         id<MTLDevice> gpu=MTLCreateSystemDefaultDevice();
         if(!getenv("MAC_NOSHADERCACHE")) shaders_install(gpu,[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"Shaders"]);
-        pacing_install([[gpu newCommandQueue] commandBuffer]);
+        id<MTLCommandBuffer> sample=[[gpu newCommandQueue] commandBuffer];
+        if(!getenv("MAC_NOMETALOPT")) metalopt_install(gpu,sample);
+        pacing_install(sample);
         if(getenv("MAC_PSO")) log_pipelines();
         [app run];
     }
