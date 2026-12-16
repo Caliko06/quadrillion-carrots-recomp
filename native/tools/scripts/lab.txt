@@ -1,0 +1,21 @@
+scene 2
+wait 2
+enter 3
+wait 9
+shot farm
+freeze 1
+wait 0.5
+passes 20
+alt /Users/angel1/RE-CARROTS/alt-claude/refs 60
+use b
+shot refs-b
+wait 0.3
+use a
+shot refs-a
+wait 0.3
+use -
+list 3
+ablate 3 10
+ablate 1 10
+live cmd
+quit

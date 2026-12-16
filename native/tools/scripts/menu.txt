@@ -1,0 +1,10 @@
+scene 2
+wait 4
+shot menu
+cursor 0.2 0.58
+wait 0.5
+shot hover
+key 36 0.1
+wait 8
+shot enter
+quit

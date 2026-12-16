@@ -1,0 +1,18 @@
+watch PlayerCharacter._yaw
+watch PlayerCharacter._pitch
+watch PlayerCharacter._lookInput
+watch PlayerCharacter.LookSensitivity
+watch PlayerCharacter.LookSensitivityScale
+watch PlayerCharacter.UseLookSmoothing
+watch PlayerCharacter.LookSharpness
+watch PlayerCharacter._isSprinting
+30 look 100 0
+60 look 0 50
+90 look 1 0
+91 look 1 0
+92 look 1 0
+120 shot before
+121 down 13
+181 up 13
+240 shot after
+600 quit
