@@ -33,7 +33,14 @@ static void pace_present(id<MTLCommandBuffer> b,id<CAMetalDrawable> d,void (^sho
         }
     }
     os_unfair_lock_unlock(&pace.lock);
-    if(drop){ box_skipped(f.n); return; }
+    if(drop){
+        box_skipped(f.n);
+        // Keep the drawable leased until the GPU finishes rendering into d.texture;
+        // otherwise CAMetalLayer can recycle its IOSurface before b completes.
+        id<CAMetalDrawable> held=[d retain];
+        [b addCompletedHandler:^(id<MTLCommandBuffer> c){ (void)c; [held release]; }];
+        return;
+    }
     if(f.n){
         box_look(b,d,f.n);
         [b addCompletedHandler:^(id<MTLCommandBuffer> c){ os_unfair_lock_lock(&pace.lock); box_gpu(f.n,c.GPUStartTime,c.GPUEndTime); pace.ends[f.n%PACE_N]=c.GPUEndTime; os_unfair_lock_unlock(&pace.lock); }];

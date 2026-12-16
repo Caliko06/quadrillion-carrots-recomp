@@ -1,0 +1,23 @@
+# pull a carrot where the save starts (the crosshair is on one) and buy the first upgrade
+scene 2
+wait 5
+cursor 0.2 0.57
+wait 0.5
+click 0.2 0.58
+wait 1.5
+click 0.2 0.58
+wait 4
+shot before
+button 0 1.5
+wait 0.5
+button 0 1.5
+wait 1
+shot pulled
+key 48 0.1
+wait 1.5
+key 36 0.3
+wait 1
+shot bought
+key 53 0.1
+wait 1
+quit
