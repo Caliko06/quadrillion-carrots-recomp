@@ -13,4 +13,4 @@ if [ "$1" = "--probe" ]; then
   exec "$ROOT/armhost/run.sh" --wine "$S/steamhost.exe" --probe 'Quadrillion_Carrots_Data\Plugins\x86_64\steam_api64.dll'
 fi
 exec "$ROOT/armhost/run.sh" --wine "$S/steamhost.exe" -- "Z:$ROOT/game/Quadrillion_Carrots.exe" -logFile "Z:$ROOT/build/fex/Player.log" \
-  -force-d3d11 -screen-fullscreen 0 -screen-width 1280 -screen-height 720 "$@"
+  -force-d3d11 "$@"   # D3D11 is what DXMT implements; display mode comes from the game's own settings

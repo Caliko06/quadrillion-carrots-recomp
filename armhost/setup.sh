@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build the isolated runtime in build/fex: pinned Wine+FEX, pinned DXMT, shim, prefix (audio off).
+# Build the isolated runtime in build/fex: pinned Wine+FEX, pinned DXMT, shim, prefix (Retina, CoreAudio).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 B="${FEX_BUILD:-$ROOT/build/fex}"
@@ -20,13 +20,17 @@ D="$(dirname "$(find "$B/dxmt" -type d -name aarch64-unix | head -1)")"
 cp "$D"/aarch64-windows/{d3d11,dxgi,d3d10core,winemetal}.dll "$W/aarch64-windows/"
 cp "$D/aarch64-unix/winemetal.so" "$W/aarch64-unix/"
 clang -arch arm64 -dynamiclib -Wno-deprecated-declarations -o "$B/dxmt/shim.dylib" \
-  "$ROOT/armhost/dxmt_shim.m" -framework Cocoa -framework Metal -framework QuartzCore
+  "$ROOT/armhost/dxmt_shim.m" -framework Cocoa -framework Metal -framework QuartzCore -framework AudioToolbox
 ln -sf /opt/homebrew/lib/libfreetype.6.dylib "$B/dylibs/"   # optional: Wine dialog fonts
 python3 "$ROOT/armhost/patch_ntdll.py" "$B"   # x64 syscall stubs read an unmapped KUSER_SHARED_DATA
+python3 "$ROOT/armhost/game_mode.py" "$B"     # macOS Game Mode while fullscreen
 run() { FEX_BUILD="$B" "$ROOT/armhost/run.sh" --wine "$@"; }
 run wineboot -i
 run reg add 'HKLM\Software\Microsoft\Wow64\amd64' /ve /d libarm64ecfex.dll /f
-run reg add 'HKCU\Software\Wine\Drivers' /v Audio /d '' /f
+# 1:1 pixels on HiDPI displays (Wine only applies it when the display mode is 2x). Without it the
+# game renders at half resolution and the Metal layer doubles it with nearest filtering.
+run reg add 'HKCU\Software\Wine\Mac Driver' /v RetinaMode /d y /f
+run reg add 'HKCU\Control Panel\Desktop' /v LogPixels /t REG_DWORD /d 192 /f
 cp "$D"/aarch64-windows/{d3d11,dxgi,d3d10core,winemetal}.dll "$B/prefix/drive_c/windows/system32/"
 FEX_BUILD="$B" "$ROOT/armhost/run.sh" --kill || true
 rm "$B/dl/wine.tgz" "$B/dl/dxmt.tgz"

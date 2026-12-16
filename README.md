@@ -1,6 +1,6 @@
 # Quadrillion Carrots en Apple Silicon
 
-Abre Steam para macOS con la cuenta propietaria del juego. Desde esta carpeta ejecuta `open "Quadrillion Carrots.app"`. Conserva la aplicación junto a `game/`, `steam/`, `armhost/` y `build/`. El sonido está desactivado en el prefijo local.
+Abre Steam para macOS con la cuenta propietaria del juego. Desde esta carpeta ejecuta `open "Quadrillion Carrots.app"`. Conserva la aplicación junto a `game/`, `steam/`, `armhost/` y `build/`.
 
 La aplicación usa el ejecutable original de Steam 5152560. Wine ARM64 y FEX traducen el código x86-64 durante la ejecución. DXMT presenta Direct3D 11 en Metal. El puente de Steam usa el cliente real de macOS. La recompilación estática experimental en `native/` es independiente.
 

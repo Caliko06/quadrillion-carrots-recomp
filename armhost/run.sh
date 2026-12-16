@@ -1,7 +1,7 @@
 #!/bin/bash
 # Run game/ on native arm64 Wine 11.10 + FEX (ARM64EC) + DXMT (D3D11 -> Metal). No Rosetta.
 # Everything lives in build/fex (gitignored). First time: armhost/setup.sh
-#   armhost/run.sh [extra unity args...]   run the game, muted, windowed
+#   armhost/run.sh [extra unity args...]   run the game muted (CARROTS_MUTE=0 for sound), no Steam
 #   armhost/run.sh --wine <cmd...>         run any command in the isolated prefix
 #   armhost/run.sh --kill                  stop everything running in the isolated prefix
 set -e
@@ -19,6 +19,8 @@ case "$1" in
   --wine) shift; exec "$R/bin/wine" "$@" ;;
   --kill) exec "$R/bin/wineserver" -k ;;
 esac
+export CARROTS_MUTE="${CARROTS_MUTE:-1}"
+[ "$CARROTS_MUTE" = 0 ] && unset CARROTS_MUTE
 cd "$ROOT/game"
 exec "$R/bin/wine" Quadrillion_Carrots.exe -logFile "Z:$B/Player.log" \
-  -force-d3d11 -screen-fullscreen 0 -screen-width 960 -screen-height 540 "$@"
+  -force-d3d11 "$@"

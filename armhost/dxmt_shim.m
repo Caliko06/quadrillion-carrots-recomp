@@ -4,6 +4,7 @@
 #import <Cocoa/Cocoa.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
+#import <AudioToolbox/AudioToolbox.h>
 struct win_data { void *hwnd, *cocoa_window, *cocoa_view, *client_cocoa_view; };
 static void on_main(dispatch_block_t b) {
     if ([NSThread isMainThread]) b(); else dispatch_sync(dispatch_get_main_queue(), b);
@@ -64,3 +65,20 @@ __attribute__((visibility("default"))) void *macdrv_functions[] = {
     init_displays, get_win_data, release_win_data, cocoa_window, create_device,
     release_device, create_view, get_layer, release_view, on_main,
 };
+
+/* CARROTS_MUTE=1 (dev launcher and tests): the game's whole audio path runs, at volume 0. */
+static OSStatus muted_start(AudioUnit u) {
+    if (getenv("CARROTS_MUTE")) {
+        OSStatus e = AudioUnitSetParameter(u, kHALOutputParam_Volume, kAudioUnitScope_Global, 0, 0, 0);
+        fprintf(stderr, "[shim] audio unit %p start, muted=%d\n", u, e == noErr);
+        if (e != noErr) return e; /* never play audibly when asked to be silent */
+    } else fprintf(stderr, "[shim] audio unit %p start\n", u);
+    return AudioOutputUnitStart(u);
+}
+static OSStatus muted_set(AudioUnit u, AudioUnitParameterID p, AudioUnitScope s, AudioUnitElement el,
+                          AudioUnitParameterValue v, UInt32 f) {
+    return AudioUnitSetParameter(u, p, s, el, p == kHALOutputParam_Volume && getenv("CARROTS_MUTE") ? 0 : v, f);
+}
+__attribute__((used, section("__DATA,__interpose"))) static const struct { const void *mine, *theirs; }
+interpose[] = { { (const void *)muted_start, (const void *)AudioOutputUnitStart },
+                { (const void *)muted_set, (const void *)AudioUnitSetParameter } };
