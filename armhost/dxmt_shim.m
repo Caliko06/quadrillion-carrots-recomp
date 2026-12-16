@@ -5,6 +5,9 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 #import <AudioToolbox/AudioToolbox.h>
+#import <mach-o/dyld.h>
+#import <mach-o/nlist.h>
+#import <objc/runtime.h>
 struct win_data { void *hwnd, *cocoa_window, *cocoa_view, *client_cocoa_view; };
 static void on_main(dispatch_block_t b) {
     if ([NSThread isMainThread]) b(); else dispatch_sync(dispatch_get_main_queue(), b);
@@ -82,3 +85,46 @@ static OSStatus muted_set(AudioUnit u, AudioUnitParameterID p, AudioUnitScope s,
 __attribute__((used, section("__DATA,__interpose"))) static const struct { const void *mine, *theirs; }
 interpose[] = { { (const void *)muted_start, (const void *)AudioOutputUnitStart },
                 { (const void *)muted_set, (const void *)AudioUnitSetParameter } };
+
+/* In Retina mode Wine's -handleMouseMove: multiplies relative motion by 2 (its static retina_on).
+ * Windows gives games motion that does not depend on pixel density, so the camera would turn twice
+ * as fast. Halve what the driver reads; its own doubling restores 1x. */
+static const uint8_t *wine_retina_on(void) {
+    static const uint8_t *flag;
+    for (uint32_t i = 0; !flag && i < _dyld_image_count(); i++) {
+        if (!strstr(_dyld_get_image_name(i), "winemac.so")) continue;
+        const struct mach_header_64 *h = (const void *)_dyld_get_image_header(i);
+        const struct load_command *c = (const void *)(h + 1);
+        const struct symtab_command *st = NULL;
+        const struct segment_command_64 *le = NULL;
+        for (uint32_t k = 0; k < h->ncmds; k++, c = (const void *)((const char *)c + c->cmdsize)) {
+            if (c->cmd == LC_SYMTAB) st = (const void *)c;
+            if (c->cmd == LC_SEGMENT_64 && !strcmp(((const struct segment_command_64 *)c)->segname, SEG_LINKEDIT))
+                le = (const void *)c;
+        }
+        if (!st || !le) continue;
+        intptr_t slide = _dyld_get_image_vmaddr_slide(i);
+        const char *base = (const char *)(le->vmaddr + slide - le->fileoff);
+        const struct nlist_64 *sym = (const void *)(base + st->symoff);
+        for (uint32_t n = 0; n < st->nsyms; n++)
+            if ((sym[n].n_type & N_TYPE) == N_SECT && !strcmp(base + st->stroff + sym[n].n_un.n_strx, "_retina_on"))
+                flag = (const uint8_t *)(sym[n].n_value + slide);
+    }
+    return flag;
+}
+static void unscale_delta(SEL sel) {
+    Method m = class_getInstanceMethod([NSEvent class], sel);
+    CGFloat (*real)(id, SEL) = (void *)method_getImplementation(m);
+    method_setImplementation(m, imp_implementationWithBlock(^CGFloat(NSEvent *e) {
+        CGFloat v = real(e, sel);
+        NSEventType t = e.type;
+        if (t != NSEventTypeMouseMoved && t != NSEventTypeLeftMouseDragged &&
+            t != NSEventTypeRightMouseDragged && t != NSEventTypeOtherMouseDragged) return v;
+        const uint8_t *retina = wine_retina_on();
+        return retina && *retina ? v / 2 : v;
+    }));
+}
+__attribute__((constructor)) static void hook_mouse(void) {
+    unscale_delta(@selector(deltaX));
+    unscale_delta(@selector(deltaY));
+}
