@@ -1,3 +1,4 @@
+#include <dlfcn.h>
 #include "w64/w64.h"
 #include <stdio.h>
 #include <pthread.h>
@@ -9,9 +10,13 @@ extern const w64_mod m1_mod,m4_mod,m5_mod,m6_mod;
 extern void w64_prepare(const w64_mod *, int, char **);
 int w64_offline;
 static int trace;
+// The session recorder (blackbox.h, in the other library): what the engine is asked to do, one line per frame and call.
+static void (*record)(const char *,float);
+static void garbage(const char *name){ if(!record) return; char s[48]; const char *n=strrchr(name,'.'); snprintf(s,sizeof s,"!false %s",n?n+1:name); record(s,0); }
 static void start(void) {
     if(!getenv("W64_ROOT") || !getenv("CARROTS_STEAM_READONLY")) _exit(98);
     trace = getenv("MAC_TRACE") != NULL;
+    if(getenv("MAC_BOX")) record=dlsym(RTLD_DEFAULT,"box_engine");
     static char *args[2];
     w64_init();
     w64_prepare(&m6_mod,1,args);
@@ -30,17 +35,21 @@ typedef struct {const char *name; Thunk call; int narrow;} Entry;
 #else
 static const Entry signatures[]={{NULL,NULL,0}};
 #endif
-typedef struct {U fn; const char *name; Thunk call;} Callback;
+typedef struct {U fn; const char *name; Thunk call; signed char note; unsigned char bytes;} Callback;   // note: argument to record, -1 none; bytes: which arguments are bools or bytes
 static Callback slots[16384];
 static unsigned used;
 static U callback(U fn,const char *name){
     if(!fn) return 0;
     unsigned k=__atomic_fetch_add(&used,1,__ATOMIC_RELAXED);
     if(k>=16384) abort();
-    slots[k]=(Callback){fn,strdup(name)};
+    slots[k]=(Callback){fn,strdup(name)}; slots[k].note=-1;
+    static const struct {const char *name; int arg;} noted[]={{"GameObject::SetActive_Injected",1},{"Time::set_timeScale",8},{"Cursor::set_lockState",0},
+        {"AudioSource::Play_Injected",7},{"AudioSource::PlayHelper_Injected",7},{"AudioSource::PlayOneShotHelper_Injected",7},{"Animator::SetTriggerID_Injected",1},
+        {"Animator::SetTriggerString_Injected",7},{"Animator::Play_Injected",1},{"Animator::CrossFadeInFixedTime_Injected",1},{"ParticleSystem::Play_Injected",7},
+        {"ParticleSystem::Emit_Internal_Injected",1},{"SceneManagerAPIInternal::LoadSceneAsyncNameIndexInternal_Injected",1},{"Application::Quit",7}};
+    for(unsigned i=0;i<sizeof noted/sizeof *noted;i++){ size_t a=strlen(name),b=strlen(noted[i].name); if(a>b && name[a-b-1]=='.' && !strcmp(name+a-b,noted[i].name)) slots[k].note=noted[i].arg; }
     for(const Entry *e=signatures;e->name;e++){
-        // calls that only differ in a bool, a byte or a short wait for a run that proves them: MAC_NARROW=1
-        if(!strcmp(name,e->name)){if(!e->narrow || getenv("MAC_NARROW")) slots[k].call=e->call; break;}
+        if(!strcmp(name,e->name)){const char *mode=getenv("MAC_NARROW"); if(!e->narrow || (mode && !strcmp(mode,"typed"))) slots[k].call=e->call; else if(!mode || strcmp(mode,"0")) slots[k].bytes=e->narrow>>1; break;}
     }
     return (U)&slots[k];
 }
@@ -69,9 +78,13 @@ void call_native(void *cpu,void *slot){
     cpu_t *c=cpu;
     Callback *cb=slot;
     if(trace) fprintf(stderr,"< %s %llx %llx\n",cb->name,a64_slot(c,0),a64_slot(c,1));
+    if(cb->note>=0 && record){ const char *n=strrchr(cb->name,'.'); int a=cb->note;   // 7: no value, 8: the first float
+        record(n+1,a==8?fp(c,0).f:a==7?0:!strcmp(n+1,"GameObject::SetActive_Injected")?(uint8_t)a64_slot(c,1):(float)(int32_t)a64_slot(c,a)); }
     if(cb->call){cb->call(c,cb->fn);return;}
-    c->r[0]=((Native)cb->fn)(a64_slot(c,0),a64_slot(c,1),a64_slot(c,2),a64_slot(c,3),
-                             a64_slot(c,4),a64_slot(c,5),a64_slot(c,6),a64_slot(c,7));
+    U a[8]; for(int i=0;i<8;i++) a[i]=a64_slot(c,i);
+    // Windows code leaves garbage above a bool or a byte; ARM64 code expects it extended, and took such a `false` for `true`.
+    for(int i=0,m=cb->bytes;m;i++,m>>=1) if(m&1){ if(!(a[i]&0xff) && (uint32_t)a[i]) garbage(cb->name); a[i]&=0xff; }
+    c->r[0]=((Native)cb->fn)(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7]);
     if(cb->fn==frame_count) sample_frames(c->r[0]);
 }
 static int windows_player(void){return 2;}   // RuntimePlatform.WindowsPlayer

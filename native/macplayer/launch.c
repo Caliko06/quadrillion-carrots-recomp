@@ -8,7 +8,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <dirent.h>
+#include <time.h>
+#include <sys/stat.h>
 static char *join(const char *a,const char *b){char *r;asprintf(&r,"%s%s",a,b);return r;}
+static int dated(const struct dirent *d){return d->d_name[0]=='2' && strlen(d->d_name)==15;}
 int main(int argc,char **argv){
     char raw[PATH_MAX],self[PATH_MAX]; uint32_t n=sizeof raw;
     if(_NSGetExecutablePath(raw,&n) || !realpath(raw,self)) return 1;
@@ -16,7 +20,15 @@ int main(int argc,char **argv){
     char *contents=strdup(self);
     for(int i=0;i<2;i++) *strrchr(self,'/')=0;           // <root>
     char *home=join(self,"/home");
-    const char *log=getenv("MAC_LOG"); if(!log) log=join(self,"/Player.log");
+    // Every session keeps its own folder, <root>/sessions/<date>: the log and the recorder's file (blackbox.h). The last 12 stay.
+    const char *log=getenv("MAC_LOG");
+    if(!log){
+        char stamp[32],*all=join(self,"/sessions"),*dir; time_t now=time(NULL); strftime(stamp,sizeof stamp,"/%Y%m%d-%H%M%S",localtime(&now));
+        mkdir(all,0755); dir=join(all,stamp); mkdir(dir,0755); log=join(dir,"/Player.log"); setenv("MAC_BOX",join(dir,"/box.bin"),0);
+        char *link=join(self,"/Player.log"); unlink(link); symlink(log,link);
+        struct dirent **list; int n=scandir(all,&list,dated,alphasort);
+        for(int i=0;i<n-12;i++){ char *old=join(join(all,"/"),list[i]->d_name); unlink(join(old,"/Player.log")); unlink(join(old,"/box.bin")); rmdir(old); }
+    }
     setenv("DAISY_STEAMCLIENT",join(getenv("HOME"),"/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamclient.dylib"),0);
     if(!getenv("CFFIXED_USER_HOME")){setenv("CFFIXED_USER_HOME",home,1);setenv("HOME",home,1);}
     setenv("W64_ROOT",join(self,"/data"),0);

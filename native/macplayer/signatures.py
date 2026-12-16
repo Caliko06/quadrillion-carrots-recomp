@@ -21,7 +21,8 @@ def generate():
         yield f'static void cb{i}(cpu_t *c,U fn){{{expr};}}'
     yield 'static const Entry signatures[]={'
     for i,((result,args),names) in enumerate(table.items()):
-        narrow=int(len(args)<=8 and not {*FP}&{result,*args})   # only a bool, byte or short: used with MAC_NARROW=1
+        # only a bool, byte or short: 1 and, from bit 1 on, which arguments are bytes (bridge.c cleans those and calls as usual)
+        narrow=int(len(args)<=8 and not {*FP}&{result,*args}) and 1|sum(2<<j for j,a in enumerate(args) if a=='uint8_t')
         for name in sorted(set(names)): yield f'{{{json.dumps(name)},cb{i},{narrow}}},'
     yield '{NULL,NULL,0}};'
     print(n,'typed calls,',len(table),'shapes',flush=True)

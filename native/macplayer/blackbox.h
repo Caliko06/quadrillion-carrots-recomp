@@ -1,0 +1,104 @@
+// The owner's play session as an instrument: frames, inputs, what the engine did in answer, state changes, stalls and picture anomalies.
+// Everything goes to one memory-mapped file, so it is already on disk (in the system's cache) when the process dies: a crash, a kill or
+// a freeze loses nothing. No text, no locks and no allocation while playing. Read it with native/macplayer/session.py.
+// MAC_BOX=<file> (launch.c: <root>/sessions/<date>/box.bin). Without it nothing is recorded.
+#import <Metal/Metal.h>
+#import <QuartzCore/QuartzCore.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <mach/mach.h>
+#include <mach-o/dyld.h>
+#include <stdatomic.h>
+enum {BOX_FRAMES=1<<18,BOX_EVENTS=1<<16};
+typedef struct {double start,target,shown; float main_ms,gpu_ms,gpu_end; uint32_t n,flags; int16_t dx,dy; uint32_t pad[4];} BoxFrame;   // 64 bytes; gpu_end: ms after start; flags 1: not presented
+typedef struct {double t; uint32_t n; uint16_t kind,count; union {char text[48]; uint64_t at[6]; float f[12]; int32_t i[12];};} BoxEvent;   // 64 bytes
+typedef struct {char magic[8]; uint32_t version,pid; double wall,uptime,period; _Atomic uint32_t frames,events; uint32_t clean,pad; double beat; uint64_t unity,game;} BoxHeader;
+enum {BOX_KEY=1,BOX_BUTTON,BOX_WHEEL,BOX_FOCUS,BOX_ENGINE,BOX_STALL,BOX_STACK,BOX_FLICKER,BOX_SAVE,BOX_MEMORY,BOX_TEXT};
+static struct {BoxHeader *h; BoxFrame *f; BoxEvent *e; _Atomic double begun; _Atomic uint32_t now; _Atomic int busy,focus; double mx,my; thread_t main;} box;
+_Static_assert(sizeof(BoxFrame)==64 && sizeof(BoxEvent)==64,"session.py reads this");
+static BoxEvent *box_event(int kind){
+    if(!box.h) return NULL;
+    BoxEvent *e=&box.e[atomic_fetch_add(&box.h->events,1)%BOX_EVENTS]; memset(e,0,sizeof *e);
+    e->t=CACurrentMediaTime(); e->n=box.now; e->kind=kind; return e;
+}
+// Called by the game's side (bridge.c) for the engine calls that a working interaction ends in: name, and the argument that says what.
+__attribute__((visibility("default"))) void box_engine(const char *name,float value){
+    static __thread BoxEvent *last; if(!box.h) return;
+    if(last && last->kind==BOX_ENGINE && last->n==box.now && !strncmp(last->text,name,43) && last->f[11]==value){ last->count++; return; }   // one line per frame and call
+    BoxEvent *e=box_event(BOX_ENGINE); strlcpy(e->text,name,44); e->f[11]=value; e->count=1; last=e;
+}
+static BoxFrame *box_frame(int n){ return box.h?&box.f[n%BOX_FRAMES]:NULL; }
+static void box_begin(int n,double start,double target,double period){
+    BoxFrame *f=box_frame(n); if(!f) return; memset(f,0,sizeof *f);
+    f->n=n; f->start=start; f->target=target; f->dx=box.mx; f->dy=box.my; box.mx=box.my=0;
+    box.h->period=period; box.h->beat=start; box.h->frames=n; box.now=n; box.begun=start; box.busy=1;
+    static double second; static struct timespec saved; static NSString *world;
+    if(start-second>1){ second=start; struct stat s;
+        if(!world) world=[[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/OWN IT SOLUTIONS/Quadrillion Carrots/Game/World.bin"] retain];
+        if(!stat(world.fileSystemRepresentation,&s) && (s.st_mtimespec.tv_sec!=saved.tv_sec||s.st_mtimespec.tv_nsec!=saved.tv_nsec)){
+            if(saved.tv_sec){ BoxEvent *e=box_event(BOX_SAVE); e->i[0]=(int)s.st_size; } saved=s.st_mtimespec; }
+        if(n%600<60){ task_vm_info_data_t v; mach_msg_type_number_t c=TASK_VM_INFO_COUNT; if(!task_info(mach_task_self(),TASK_VM_INFO,(task_info_t)&v,&c)){ BoxEvent *e=box_event(BOX_MEMORY); e->f[0]=v.phys_footprint/1e6; } } }
+}
+static void box_end(int n){ BoxFrame *f=box_frame(n); if(f) f->main_ms=(CACurrentMediaTime()-f->start)*1e3; box.busy=0; }
+static void box_gpu(int n,double a,double b){ BoxFrame *f=box_frame(n); if(f&&f->n==(uint32_t)n){ f->gpu_ms=(b-a)*1e3; f->gpu_end=(b-f->start)*1e3; } }
+static void box_shown(int n,double t){ BoxFrame *f=box_frame(n); if(f&&f->n==(uint32_t)n) f->shown=t; }
+static void box_skipped(int n){ BoxFrame *f=box_frame(n); if(f) f->flags|=1; }
+// A frame that takes more than 30 ms on the main thread: where is it? One stack every 8 ms while it lasts, read from outside the thread.
+static void *box_watch(void *x){
+    pthread_setname_np("session recorder"); uint32_t told=0; mach_port_t me=mach_task_self();
+    for(;;){ usleep(4000); if(!box.busy) continue; double late=CACurrentMediaTime()-box.begun; uint32_t n=box.now; if(late<.03) continue;
+        if(told!=n){ told=n; BoxEvent *e=box_event(BOX_STALL); e->f[0]=late*1e3; }
+        arm_thread_state64_t s; mach_msg_type_number_t c=ARM_THREAD_STATE64_COUNT; uint64_t at[6]={0};
+        if(thread_suspend(box.main)) continue;
+        if(!thread_get_state(box.main,ARM_THREAD_STATE64,(thread_state_t)&s,&c)){
+            at[0]=arm_thread_state64_get_pc(s); at[1]=arm_thread_state64_get_lr(s); uint64_t fp=arm_thread_state64_get_fp(s);
+            for(int k=2;k<6;k++){ uint64_t pair[2]; vm_size_t got; if(!fp||fp&7||vm_read_overwrite(me,fp,16,(vm_address_t)pair,&got)) break; at[k]=pair[1]&0x7fffffffffff; fp=pair[0]; } }
+        thread_resume(box.main);
+        BoxEvent *e=box_event(BOX_STACK); memcpy(e->at,at,sizeof at); usleep(late>1?100000:4000); }
+    return x;
+}
+// Flicker: four frames in a row each second, 64x36 points. A spot that goes A B A B is flicker; motion never comes back like that.
+enum {BOX_W=64,BOX_H=36};
+static void box_look(id<MTLCommandBuffer> b,id<CAMetalDrawable> d,int n){
+    static id<MTLComputePipelineState> p; static id<MTLBuffer> r[4]; static int off,group; int k=n%60; if(!box.h||off||k>3) return;
+    id<MTLTexture> t=d.texture; if(!(t.usage&MTLTextureUsageShaderRead)){ if(d.layer.framebufferOnly) d.layer.framebufferOnly=NO; return; }
+    if(!p){ NSError *e=nil; id<MTLLibrary> l=[t.device newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal; kernel void look(texture2d<float> t [[texture(0)]],device float *o [[buffer(0)]],uint2 i [[thread_position_in_grid]]){"
+            "uint2 z=uint2(t.get_width(),t.get_height()),c=z/uint2(64,36); float s=0; for(uint y=0;y<8;y++) for(uint x=0;x<8;x++) s+=dot(t.read(i*c+uint2(x,y)*c/8).rgb,float3(.3,.6,.1)); o[i.y*64+i.x]=s/64; }" options:nil error:&e];
+        if(l) p=[t.device newComputePipelineStateWithFunction:[[l newFunctionWithName:@"look"] autorelease] error:&e]; [l release]; if(!p){ off=1; return; }
+        for(int i=0;i<4;i++) r[i]=[t.device newBufferWithLength:BOX_W*BOX_H*4 options:MTLResourceStorageModeShared]; }
+    if(k==0) group=n; if(n-group!=k) return;
+    id<MTLComputeCommandEncoder> c=[b computeCommandEncoder]; [c setComputePipelineState:p]; [c setTexture:t atIndex:0]; [c setBuffer:r[k] offset:0 atIndex:0];
+    [c dispatchThreads:MTLSizeMake(BOX_W,BOX_H,1) threadsPerThreadgroup:MTLSizeMake(8,4,1)]; [c endEncoding];
+    if(k==3) [b addCompletedHandler:^(id<MTLCommandBuffer> z){ float *f[4]; for(int i=0;i<4;i++) f[i]=r[i].contents; int hits=0,worst=0; float most=0;
+        for(int i=0;i<BOX_W*BOX_H;i++){ float a=f[0][i]-f[1][i],b2=f[2][i]-f[1][i],c2=f[2][i]-f[3][i],same=MAX(fabsf(f[0][i]-f[2][i]),fabsf(f[1][i]-f[3][i])),m=MIN(fabsf(a),MIN(fabsf(b2),fabsf(c2)));
+            if(a*b2>0 && a*c2>0 && m>.02 && same<m*.5){ hits++; if(m>most){most=m;worst=i;} } }
+        if(hits){ BoxEvent *e=box_event(BOX_FLICKER); e->n=n; e->count=hits; e->f[0]=most; e->f[1]=(worst%BOX_W+.5)/BOX_W; e->f[2]=(worst/BOX_W+.5)/BOX_H; } }];
+}
+static void box_input(NSEvent *v){
+    BoxEvent *e;
+    switch(v.type){
+        case NSEventTypeKeyDown: if(v.isARepeat) return; case NSEventTypeKeyUp: e=box_event(BOX_KEY); e->i[0]=v.keyCode; e->i[1]=v.type==NSEventTypeKeyDown; break;
+        case NSEventTypeFlagsChanged: e=box_event(BOX_KEY); e->i[0]=v.keyCode; e->i[1]=(v.modifierFlags&NSEventModifierFlagDeviceIndependentFlagsMask)!=0; break;
+        case NSEventTypeLeftMouseDown: case NSEventTypeRightMouseDown: case NSEventTypeOtherMouseDown:
+        case NSEventTypeLeftMouseUp: case NSEventTypeRightMouseUp: case NSEventTypeOtherMouseUp:{ NSView *w=v.window.contentView; NSPoint p=v.locationInWindow;
+            e=box_event(BOX_BUTTON); e->i[0]=(int)v.buttonNumber; e->i[1]=v.type==NSEventTypeLeftMouseDown||v.type==NSEventTypeRightMouseDown||v.type==NSEventTypeOtherMouseDown;
+            if(w){e->f[2]=p.x/w.frame.size.width; e->f[3]=1-p.y/w.frame.size.height;} break; }
+        case NSEventTypeScrollWheel: if(v.scrollingDeltaY==0) return; e=box_event(BOX_WHEEL); e->f[0]=v.scrollingDeltaY; break;
+        case NSEventTypeMouseMoved: case NSEventTypeLeftMouseDragged: case NSEventTypeRightMouseDragged: box.mx+=v.deltaX; box.my+=v.deltaY; break;
+        default: break;
+    }
+}
+static void box_install(void){
+    const char *p=getenv("MAC_BOX"); if(!p) return;
+    size_t size=16384+(size_t)BOX_FRAMES*64+(size_t)BOX_EVENTS*64; int fd=open(p,O_RDWR|O_CREAT|O_TRUNC,0644); if(fd<0||ftruncate(fd,size)) return;
+    char *m=mmap(NULL,size,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0); close(fd); if(m==MAP_FAILED) return;
+    BoxHeader *h=(void *)m; memcpy(h->magic,"CARROTS",8); h->version=1; h->pid=getpid(); h->wall=NSDate.date.timeIntervalSince1970; h->uptime=CACurrentMediaTime();
+    for(uint32_t i=0;i<_dyld_image_count();i++){ const char *n=_dyld_get_image_name(i); if(strstr(n,"/UnityPlayer.dylib")) h->unity=(uint64_t)_dyld_get_image_header(i); }
+    box.f=(void *)(m+16384); box.e=(void *)(m+16384+(size_t)BOX_FRAMES*64); box.main=mach_thread_self(); box.h=h;
+    static void (*send)(id,SEL,id); Method q=class_getInstanceMethod(NSApp.class,@selector(sendEvent:)); send=(void *)method_getImplementation(q);
+    class_replaceMethod(NSApp.class,@selector(sendEvent:),imp_implementationWithBlock(^(id a,NSEvent *v){ box_input(v); send(a,@selector(sendEvent:),v); }),method_getTypeEncoding(q));
+    for(int on=0;on<2;on++) [NSNotificationCenter.defaultCenter addObserverForName:on?NSApplicationDidBecomeActiveNotification:NSApplicationDidResignActiveNotification object:nil queue:nil usingBlock:^(NSNotification *z){ BoxEvent *e=box_event(BOX_FOCUS); e->i[0]=on; }];
+    [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillTerminateNotification object:nil queue:nil usingBlock:^(NSNotification *z){ box.h->clean=1; }];
+    pthread_t t; pthread_create(&t,NULL,box_watch,NULL);
+}

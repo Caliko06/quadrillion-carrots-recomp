@@ -69,6 +69,7 @@ static int launch(int argc,const char **argv){
         item.submenu=menu;
         [bar addItem:item];
         app.mainMenu=bar;
+        box_install();
         input_install();
         id<MTLDevice> gpu=MTLCreateSystemDefaultDevice();
         if(!getenv("MAC_NOSHADERCACHE")) shaders_install(gpu,[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"Shaders"]);

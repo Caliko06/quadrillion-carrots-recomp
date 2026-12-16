@@ -4,6 +4,7 @@
 // late although the GPU finished them in time, one is not presented: the next takes its place on the glass, nothing is
 // held, and the delay is gone.
 #import <QuartzCore/QuartzCore.h>
+#include "blackbox.h"
 #define PACE_N 16
 typedef struct {void *drawable; double start,target; int n;} PaceFrame;
 static struct {
@@ -32,11 +33,12 @@ static void pace_present(id<MTLCommandBuffer> b,id<CAMetalDrawable> d,void (^sho
         }
     }
     os_unfair_lock_unlock(&pace.lock);
-    if(drop) return;
+    if(drop){ box_skipped(f.n); return; }
     if(f.n){
-        [b addCompletedHandler:^(id<MTLCommandBuffer> c){ os_unfair_lock_lock(&pace.lock); pace.ends[f.n%PACE_N]=c.GPUEndTime; os_unfair_lock_unlock(&pace.lock); }];
+        box_look(b,d,f.n);
+        [b addCompletedHandler:^(id<MTLCommandBuffer> c){ os_unfair_lock_lock(&pace.lock); box_gpu(f.n,c.GPUStartTime,c.GPUEndTime); pace.ends[f.n%PACE_N]=c.GPUEndTime; os_unfair_lock_unlock(&pace.lock); }];
         [d addPresentedHandler:^(id<MTLDrawable> x){
-            double t=x.presentedTime; if(t<=0) return;
+            double t=x.presentedTime; if(t<=0) return; box_shown(f.n,t);
             os_unfair_lock_lock(&pace.lock);
             BOOL ready=pace.ends[f.n%PACE_N]>0 && pace.ends[f.n%PACE_N]<f.target-pace.margin;
             if(t-f.target>pace.period*.5 && ready) pace.late++; else pace.late=0;
@@ -54,7 +56,9 @@ static void pacing_install(id<MTLCommandBuffer> sample){
         input_before_frame();
         double now=CACurrentMediaTime();
         pace_begin(u.drawable,now,u.targetPresentationTimestamp,u.targetPresentationTimestamp-u.targetTimestamp);
+        int k=pace.n; box_begin(k,now,u.targetPresentationTimestamp,u.targetPresentationTimestamp-u.targetTimestamp);
         ((void(*)(id,SEL,id,id))update)(self,n,l,u);
+        box_end(k);
     }),method_getTypeEncoding(m));
     Class c=object_getClass(sample); SEL p=@selector(presentDrawable:); Method pm=class_getInstanceMethod(c,p); present=method_getImplementation(pm);
     class_replaceMethod(c,p,imp_implementationWithBlock(^(id b,id d){ pace_present(b,d,^{((void(*)(id,SEL,id))present)(b,p,d);}); }),method_getTypeEncoding(pm));
