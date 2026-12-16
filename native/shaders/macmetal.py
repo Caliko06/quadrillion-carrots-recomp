@@ -13,7 +13,7 @@ How the official macOS player binds a Metal program (UnityPlayer.dylib 6000.6.11
     per target); flag 0x20 says the source reads it (CreateFunctionAndCache 0xc30bc4).
 Translation is pe2mac/dxbc.py (DAISY, the native port's translator): constant buffers stay raw uint4 arrays, so
 their layout is the D3D11 layout the serialized parameter blocks already describe.
-Slots: constant buffer bN -> buffer(N); texture tN -> texture(N); sampler sN -> sampler(N), or a constexpr
+Slots: constant buffers -> buffer(0..) without holes (buffer_plan); texture tN -> texture(N); sampler sN -> sampler(N), or a constexpr
 sampler when the blocks name it inline; buffers (t or u registers) -> buffer slots after the last constant buffer.
 """
 import argparse, hashlib, json, os, re, shutil, struct, subprocess, sys
@@ -58,7 +58,9 @@ def inline_sampler(kind):
 def merged(params, common):
     """resources one program sees: its parameter block plus the pass-wide common parameters"""
     cbs = {c['bind'][1]: c['name'] for c in params['cbs']}
-    for c in common.get('m_ConstantBufferBindings', []): cbs[c['m_Binding']['m_Slot']] = c['m_NameIndex']
+    cb_d3d = common.get('_d3d_cb', {})   # pass-wide constant buffers: Metal slot -> D3D register (stage_common)
+    common_cb = {cb_d3d.get(c['m_Binding']['m_Slot'], c['m_Binding']['m_Slot']): c for c in common.get('m_ConstantBufferBindings', [])}
+    for k, c in common_cb.items(): cbs[k] = c['m_NameIndex']
     tex = {t['bind'][1]: dict(dim=t['flags'] >> 1, ms=t['flags'] & 1) for t in params['textures']}
     for t in common.get('m_TextureParams', []): tex[t['m_Binding']['m_Slot']] = dict(dim=t['m_Dim'], ms=int(t['m_MultiSampled']))
     bufs = {b['bind'][1] for b in params['buffers']}
@@ -68,27 +70,25 @@ def merged(params, common):
     uavs = {u['bind'][1] for u in params['uavs']} | {u['m_Binding']['m_Slot'] for u in common.get('m_UAVParams', [])}
     inl = {s['b']: s['c'] for s in params['samplers']}
     for s in common.get('m_Samplers', []): inl[s['m_Binding']['m_Slot']] = s['sampler']
-    common_cbs = {c['m_Binding']['m_Slot'] for c in common.get('m_ConstantBufferBindings', [])}
+    common_cbs = {str(k): c['m_Binding']['m_Slot'] for k, c in common_cb.items()}   # D3D register -> Metal slot
     return dict(cbs=cbs, common_cbs=common_cbs, tex=tex, bufs=bufs, common_bufs=set(cbuf), common_buf_slot={str(d3d): metal for metal, d3d in cbuf.items()},
                 uavs=uavs, inline=inl)
 
 
 def buffer_plan(res):
     """Metal buffer slot for every constant buffer ('cb', reg) and buffer ('t', reg) of one program.
-    Pass-wide common parameters are shared with the D3D11 programs, so they keep their D3D slot; a program's own
-    constant buffer keeps its register unless a pass-wide buffer holds that slot, then it moves to a free one;
-    the program's own buffers follow the last constant buffer."""
+    The player takes a constant buffer's slot as its position in the list of constant buffers the bound programs
+    registered (ApplyConstantBuffer 0xc36b18 -> PrepareConstantBuffer 0xc0e488, no bounds check; the list is filled by
+    MetalContext::SetShaders 0xc39fb4). So they are numbered from 0 without holes: the pass-wide ones first, then the
+    program's own. A D3D register with holes below it reads past the list (bus error). Buffers come after them."""
     if res['uavs']: raise Unsupported('UAV in a graphics program')
-    if res['common_bufs'] & res['common_cbs']: raise Unsupported('pass-wide buffer on a pass-wide constant buffer slot')
     plan = {('t', int(k)): v for k, v in res['common_buf_slot'].items()}
-    plan.update({('cb', k): k for k in res['common_cbs']})
-    taken = set(plan.values())
-    free = (n for n in range(31) if n not in taken and n not in res['cbs'])
-    for k in sorted(set(res['cbs']) - res['common_cbs']):
-        plan[('cb', k)] = k if k not in taken else next(free)
-    taken = set(plan.values())
-    base = max(taken, default=-1) + 1
+    plan.update({('cb', int(k)): v for k, v in res['common_cbs'].items()})
+    own = sorted(k for k in res['cbs'] if str(k) not in res['common_cbs'])
+    plan.update({('cb', k): len(res['common_cbs']) + i for i, k in enumerate(own)})
+    base = max(plan.values(), default=-1) + 1
     plan.update({('t', k): base + i for i, k in enumerate(sorted(res['bufs'] - set(int(x) for x in res['common_buf_slot'])))})
+    if len(set(plan.values())) != len(plan): raise Unsupported('two buffers on one slot')
     if plan and max(plan.values()) > 30: raise Unsupported('more than 31 buffer slots')
     return plan
 
@@ -234,24 +234,19 @@ def translate_compute(code, u):
 
 
 def stage_common(prog, params_at):
-    """A pass-wide buffer and a pass-wide constant buffer on the same register meet in Metal's one buffer space.
-    Move the buffer to a slot no program of the stage uses. This rewrites the common parameters, so the D3D11
-    programs of such a pass would bind that buffer at the new slot: the converted files are for the Metal player."""
+    """Number one stage's pass-wide buffers for Metal (see buffer_plan): constant buffers from 0, buffers after the most
+    constant buffers any program of the stage has. This rewrites the common parameters, so the D3D11 programs of the
+    pass no longer match them: the converted files are for the Metal player."""
     cp = prog['m_CommonParameters']
-    clash = {b['m_Binding']['m_Slot'] for b in cp['m_BufferParams']} & {c['m_Binding']['m_Slot'] for c in cp['m_ConstantBufferBindings']}
-    if not clash: return 0
-    used = {c['m_Binding']['m_Slot'] for c in cp['m_ConstantBufferBindings']} | {b['m_Binding']['m_Slot'] for b in cp['m_BufferParams']}
+    regs = {c['m_Binding']['m_Slot'] for c in cp['m_ConstantBufferBindings']}; own = 0
     for grp, pbi in zip(prog['m_PlayerSubPrograms'], prog['m_ParameterBlobIndices']):
         for e, pb in zip(grp, pbi):
             if e['m_GpuProgramType'] in D3D_VS + D3D_PS:
-                used |= {c['bind'][1] for c in params_at(pb)['cbs']}
-    free = (n for n in range(31) if n not in used)
-    remap = {}
-    for b in cp['m_BufferParams']:
-        if b['m_Binding']['m_Slot'] in clash:
-            new = next(free); remap[new] = b['m_Binding']['m_Slot']; b['m_Binding']['m_Slot'] = new
-    cp['_d3d_slot'] = remap   # Metal slot -> D3D register, read by merged(); removed before saving
-    return len(remap)
+                own = max(own, len({c['bind'][1] for c in params_at(pb)['cbs']} - regs))
+    for key, items, base in (('_d3d_cb', cp['m_ConstantBufferBindings'], 0), ('_d3d_slot', cp['m_BufferParams'], len(regs) + own)):
+        cp[key] = {}   # Metal slot -> D3D register, read by merged(); removed before saving
+        for i, b in enumerate(sorted(items, key=lambda b: b['m_Binding']['m_Slot'])):
+            cp[key][base + i] = b['m_Binding']['m_Slot']; b['m_Binding']['m_Slot'] = base + i
 
 
 def fnv(b):
@@ -326,7 +321,7 @@ class Converter:
                             if s.used is not None and fnv(next(containers(raw(e['m_BlobIndex'])))[0]) in s.used:
                                 s.stats['used ' + kind + ' converted'] += 1
                         grp.extend(new); pbi.extend(newp)
-                    prog['m_CommonParameters'].pop('_d3d_slot', None)
+                    for k in ('_d3d_slot', '_d3d_cb'): prog['m_CommonParameters'].pop(k, None)
         if not out: return False
         table = struct.pack('<I', len(out)); off = 4 + 12 * len(out); body = bytearray()
         for b in out:
@@ -414,7 +409,7 @@ if __name__ == '__main__':
     a = ap.parse_args()
     if a.cmd == 'one':
         b = a.dxbc.read_bytes(); kind = dxbc.Shader(b).kind
-        text, bind, flags = translate(b, kind, dict(cbs={}, common_cbs=set(), tex={}, bufs=set(), common_bufs=set(), common_buf_slot={}, uavs=set(), inline={}))
+        text, bind, flags = translate(b, kind, dict(cbs={}, common_cbs={}, tex={}, bufs=set(), common_bufs=set(), common_buf_slot={}, uavs=set(), inline={}))
         a.out.write_text(text)
     else:
         conv, report = convert(a.data, a.out, a.used, a.files)

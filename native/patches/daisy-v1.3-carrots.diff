@@ -587,7 +587,7 @@ index ac2a122..51a6e5e 100644
      for (int k = 0; k < 16; k++) c->r[k] = CTX_REG(x, k);
      c->eip = CTX_RIP(x); c->mxcsr = *(const uint32_t *)(x + 0x34);
 diff --git a/w64/d3d11.m b/w64/d3d11.m
-index 6b615ac..4d02466 100644
+index 6b615ac..81a8a64 100644
 --- a/w64/d3d11.m
 +++ b/w64/d3d11.m
 @@ -1,6 +1,8 @@
@@ -745,7 +745,16 @@ index 6b615ac..4d02466 100644
      if (dim == 3) { t.textureType = MTLTextureType3D; t.depth = dep; } else if (misc & 4) { t.textureType = arr > 6 ? MTLTextureTypeCubeArray : MTLTextureTypeCube; t.arrayLength = arr > 6 ? arr / 6 : 1; } else if (samp > 1) { t.textureType = arr > 1 ? MTLTextureType2DMultisampleArray : MTLTextureType2DMultisample; t.sampleCount = samp; t.arrayLength = arr; } else if (arr > 1) { t.textureType = MTLTextureType2DArray; t.arrayLength = arr; } else t.textureType = MTLTextureType2D;
      o->tex = [g_dev newTextureWithDescriptor:t]; [t release]; if (!o->tex) return E_FAIL;
      if (init) { t_creating = 1; for (uint32_t s = 0; s < arr * mips; s++) if (init[2*s]) upload(o, s, (void *)init[2*s], (uint32_t)init[2*s+1], init[2*s+1] >> 32, 0); t_creating = 0; }
-@@ -235,7 +327,12 @@ static void made_shader(const char *name, const void *code, uint64_t n, const vo
+@@ -222,7 +314,7 @@ static int helper_ask(const char *tool, const char *src, const char *base, const
+     }
+     pthread_mutex_unlock(&g_helper_lock); return ok;
+ }
+-static void made_shader(const char *name, const void *code, uint64_t n, const void *gs, uint64_t gn, const char *gsname, id<MTLFunction> *fn, id *bi) {
++static void make_shader(const char *name, const void *code, uint64_t n, const void *gs, uint64_t gn, const char *gsname, id<MTLFunction> *fn, id *bi) {
+     const char *dir = getenv("W64_LEARN_DIR"); if (!dir) return;
+     NSString *tool = [[NSBundle mainBundle].bundlePath stringByAppendingPathComponent:@"Contents/Helpers/dxshader"]; if (access(tool.fileSystemRepresentation, X_OK)) return;
+     char base[1100], p[1200], g[1200] = ""; snprintf(base, sizeof base, "%s/%s", dir, name);
+@@ -235,10 +327,35 @@ static void made_shader(const char *name, const void *code, uint64_t n, const vo
      NSData *j = [NSData dataWithContentsOfFile:[NSString stringWithFormat:@"%s.json", base]]; if (!j) return;
      *bi = [[NSJSONSerialization JSONObjectWithData:j options:0 error:nil] retain];
      NSString *src = [NSString stringWithContentsOfFile:[NSString stringWithFormat:@"%s.metal", base] encoding:NSUTF8StringEncoding error:nil]; if (!src) return;
@@ -759,7 +768,30 @@ index 6b615ac..4d02466 100644
      id<MTLLibrary> l = [g_dev newLibraryWithSource:src options:o error:&e]; *fn = [l newFunctionWithName:[NSString stringWithUTF8String:name]]; [l release];
      if (!*fn) fprintf(stderr, "d3d11: shader source %s did not compile: %s\n", name, e.localizedDescription.UTF8String ?: "no such function");
  }
-@@ -286,9 +383,17 @@ static uint32_t mkshader(const char *k, const char *iface, const void *code, uin
++/* Shaders and pipelines are each made once per run, whichever thread asks first; a second asker waits for the first. Every
++   pipeline the game draws with is also written to the learn folder (pipelines-<record size>.bin), and the next run makes
++   them all in the background while the game loads (warm_start), so a frame does not stop for the compiler. W64_NOWARM=1
++   skips that, for comparison. Anything still made inside a frame is printed as "d3d11: made in a frame". */
++typedef struct { char vs[64], ps[64]; __typeof__(((obj *)0)->el) el; int nel; uint32_t st[16], f[9], smp, tc, hb, bl[66]; } pkey;
++@interface W64Made : NSObject { @public id<MTLFunction> fn; id bi; id pipe; int done; } @end
++@implementation W64Made @end
++static pthread_mutex_t g_mm = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_mc = PTHREAD_COND_INITIALIZER; static NSMutableDictionary *g_made;
++static W64Made *made_claim(id key, int *mine) {   /* mine: the caller makes it and calls made_done; else it is ready */
++    pthread_mutex_lock(&g_mm); if (!g_made) g_made = [NSMutableDictionary new]; W64Made *m = g_made[key];
++    if (!m) { m = [W64Made new]; g_made[key] = m; [m release]; *mine = 1; } else { *mine = 0; while (!m->done) pthread_cond_wait(&g_mc, &g_mm); }
++    pthread_mutex_unlock(&g_mm); return m;
++}
++static void made_done(W64Made *m) { pthread_mutex_lock(&g_mm); m->done = 1; pthread_cond_broadcast(&g_mc); pthread_mutex_unlock(&g_mm); }
++static _Thread_local int g_warming;
++static void made_late(const char *what, const char *name, uint64_t t) { double ms = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t) / 1e6; if (!g_warming && ms > 2) fprintf(stderr, "d3d11: made in a frame: %s %s %.1f ms at %.1f\n", what, name, ms, t / 1e9); }
++static void made_shader(const char *name, const void *code, uint64_t n, const void *gs, uint64_t gn, const char *gsname, id<MTLFunction> *fn, id *bi) { @autoreleasepool {
++    uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); int mine; W64Made *m = made_claim([NSString stringWithUTF8String:name], &mine);
++    if (mine) { make_shader(name, code, n, gs, gn, gsname, &m->fn, &m->bi); made_done(m); }
++    *fn = [m->fn retain]; *bi = [m->bi retain]; made_late("shader", name, t); } }
+ /* A program may create thousands of shaders it never draws with, so one the library lacks is made only when it is
+    first bound for drawing. */
+ static void need(obj *o) {
+@@ -286,9 +403,17 @@ static uint32_t mkshader(const char *k, const char *iface, const void *code, uin
  /* D3D11_DEPTH_STENCIL_VIEW_DESC: format, dimension (2D = 3, 2D array = 4, 2DMS = 5), flags, then mip / first slice / count */
  M(ID3D11DepthStencilView, GetDesc, void, obj *v, uint32_t *d) { memset(d, 0, 24); d[0] = v->vfmt; int arr = v->vcount > 1; d[1] = arr ? 4 : 3; d[3] = v->vmip; if (arr) { d[4] = v->vslice; d[5] = v->vcount; } }
  M(ID3D11Device, CreatePredicate, uint32_t, obj *t, const uint32_t *d, obj **o) { if (!o) return 1; *o = mk(K_QUERY, "ID3D11Predicate", "ID3D11DeviceChild ID3D11Asynchronous ID3D11Query"); (*o)->qtype = d[0]; return 0; }
@@ -779,7 +811,7 @@ index 6b615ac..4d02466 100644
      /* D3D11_OPTIONS: ConstantBufferOffsetting (field 7; *SetConstantBuffers1 keeps the offsets). Qt Quick's smoke test refuses D3D11 without it */
      if (f == 5 && n >= 32) ((uint32_t *)d)[7] = 1;
      return 0; }
-@@ -357,21 +462,24 @@ static uint32_t mkshader(const char *k, const char *iface, const void *code, uin
+@@ -357,43 +482,78 @@ static uint32_t mkshader(const char *k, const char *iface, const void *code, uin
  M(ID3D11DeviceContext, ClearState, void, obj *t) { end_enc(); memset(&C, 0, sizeof C); C.smask = ~0u; g_gs = g_hs = g_ds = 0; }
  M(ID3D11DeviceContext, GetType, uint32_t, obj *t) { return 0; }
  M(ID3D11DeviceContext, GetContextFlags, uint32_t, obj *t) { return 0; }
@@ -801,19 +833,56 @@ index 6b615ac..4d02466 100644
 +        else for (int i = 0; i < 8; i++) if (C.rtv[i] && C.rtv[i]->tex == c->tex && C.rtv[i]->vmip == c->level && C.rtv[i]->vslice == c->slice) { hit = i; break; }
 +        if (hit >= 0) clear_load(p, c, hit); else clear_pass(c); [c->tex release]; } ts_pass(p); g_re = [[cb() renderCommandEncoderWithDescriptor:p] retain]; st_passes++; qmark(); return g_re; }
  static MTLBlendFactor bfac(uint32_t b, int al) { switch (b) { case 1: return 0; case 2: return MTLBlendFactorOne; case 3: return MTLBlendFactorSourceColor; case 4: return MTLBlendFactorOneMinusSourceColor; case 5: return MTLBlendFactorSourceAlpha; case 6: return MTLBlendFactorOneMinusSourceAlpha; case 7: return MTLBlendFactorDestinationAlpha; case 8: return MTLBlendFactorOneMinusDestinationAlpha; case 9: return MTLBlendFactorDestinationColor; case 10: return MTLBlendFactorOneMinusDestinationColor; case 11: return MTLBlendFactorSourceAlphaSaturated; case 14: return al ? MTLBlendFactorBlendAlpha : MTLBlendFactorBlendColor; case 15: return al ? MTLBlendFactorOneMinusBlendAlpha : MTLBlendFactorOneMinusBlendColor; case 16: return MTLBlendFactorSource1Color; case 17: return MTLBlendFactorOneMinusSource1Color; case 18: return MTLBlendFactorSource1Alpha; case 19: return MTLBlendFactorOneMinusSource1Alpha; } return MTLBlendFactorOne; }
- static id<MTLRenderPipelineState> pso(void) {
-     struct { obj *vs, *ps, *il; uint32_t st[16], f[9], smp, tc; uint32_t bl[66]; } k; memset(&k, 0, sizeof k); k.vs = C.s[VS].sh; k.ps = C.s[PS].sh; k.il = C.il; for (int i = 0; i < 16; i++) k.st[i] = C.vb[i] ? C.vbs[i] : 0;
-     k.smp = 1; for (int i = 0; i < 8; i++) if (C.rtv[i]) { k.f[i] = (uint32_t)C.rtv[i]->tex.pixelFormat; k.smp = (uint32_t)C.rtv[i]->tex.sampleCount; } if (C.dsv) { k.f[8] = (uint32_t)C.dsv->tex.pixelFormat; k.smp = (uint32_t)C.dsv->tex.sampleCount; } if (C.blend) memcpy(k.bl, C.blend->st, 264); k.tc = C.topo == 1 ? 1 : C.topo <= 3 ? 2 : 3;
+-static id<MTLRenderPipelineState> pso(void) {
+-    struct { obj *vs, *ps, *il; uint32_t st[16], f[9], smp, tc; uint32_t bl[66]; } k; memset(&k, 0, sizeof k); k.vs = C.s[VS].sh; k.ps = C.s[PS].sh; k.il = C.il; for (int i = 0; i < 16; i++) k.st[i] = C.vb[i] ? C.vbs[i] : 0;
+-    k.smp = 1; for (int i = 0; i < 8; i++) if (C.rtv[i]) { k.f[i] = (uint32_t)C.rtv[i]->tex.pixelFormat; k.smp = (uint32_t)C.rtv[i]->tex.sampleCount; } if (C.dsv) { k.f[8] = (uint32_t)C.dsv->tex.pixelFormat; k.smp = (uint32_t)C.dsv->tex.sampleCount; } if (C.blend) memcpy(k.bl, C.blend->st, 264); k.tc = C.topo == 1 ? 1 : C.topo <= 3 ? 2 : 3;
 -    NSData *kd = [NSData dataWithBytes:&k length:sizeof k]; id p = g_pso[kd]; if (p) return p == [NSNull null] ? nil : p;
-+    static __typeof__(k) lk; static id lp; if (lp && !memcmp(&k, &lk, sizeof k)) return lp == [NSNull null] ? nil : lp;
-+    NSData *kd = [NSData dataWithBytes:&k length:sizeof k]; id p = g_pso[kd]; if (p) { lk = k; lp = p; return p == [NSNull null] ? nil : p; }
-     MTLRenderPipelineDescriptor *d = [[MTLRenderPipelineDescriptor new] autorelease]; d.vertexFunction = k.vs->fn; d.fragmentFunction = k.ps ? k.ps->fn : nil; d.rasterSampleCount = k.smp; d.inputPrimitiveTopology = (MTLPrimitiveTopologyClass)k.tc;
-     MTLVertexDescriptor *v = [MTLVertexDescriptor vertexDescriptor]; uint32_t ub = 0; NSArray *at = k.vs->bi[@"attr"];
-     for (NSArray *a in at) { int ok = 0; for (int i = 0; k.il && i < k.il->nel; i++) if (!strcasecmp(k.il->el[i].sem, [a[0] UTF8String]) && k.il->el[i].idx == [a[1] unsignedIntValue]) { uint32_t s = k.il->el[i].slot, r = [a[2] unsignedIntValue]; v.attributes[r].format = vf(k.il->el[i].fmt); v.attributes[r].offset = k.il->el[i].off; v.attributes[r].bufferIndex = 30 - s; ok = 1;
-@@ -385,15 +493,28 @@ static uint32_t mkshader(const char *k, const char *iface, const void *code, uin
+-    MTLRenderPipelineDescriptor *d = [[MTLRenderPipelineDescriptor new] autorelease]; d.vertexFunction = k.vs->fn; d.fragmentFunction = k.ps ? k.ps->fn : nil; d.rasterSampleCount = k.smp; d.inputPrimitiveTopology = (MTLPrimitiveTopologyClass)k.tc;
+-    MTLVertexDescriptor *v = [MTLVertexDescriptor vertexDescriptor]; uint32_t ub = 0; NSArray *at = k.vs->bi[@"attr"];
+-    for (NSArray *a in at) { int ok = 0; for (int i = 0; k.il && i < k.il->nel; i++) if (!strcasecmp(k.il->el[i].sem, [a[0] UTF8String]) && k.il->el[i].idx == [a[1] unsignedIntValue]) { uint32_t s = k.il->el[i].slot, r = [a[2] unsignedIntValue]; v.attributes[r].format = vf(k.il->el[i].fmt); v.attributes[r].offset = k.il->el[i].off; v.attributes[r].bufferIndex = 30 - s; ok = 1;
+-            if (!(ub >> s & 1)) { ub |= 1u << s; MTLVertexBufferLayoutDescriptor *l = v.layouts[30 - s]; uint32_t st = k.st[s]; l.stride = st ? st : 256; l.stepFunction = !st ? MTLVertexStepFunctionConstant : k.il->el[i].cls ? MTLVertexStepFunctionPerInstance : MTLVertexStepFunctionPerVertex; l.stepRate = !st ? 0 : k.il->el[i].cls ? k.il->el[i].step : 1; if (st && k.il->el[i].cls && !k.il->el[i].step) { l.stepFunction = MTLVertexStepFunctionConstant; l.stepRate = 0; } } break; }
+-        if (!ok) fprintf(stderr, "d3d11: %s reads %s%d, not in the input layout\n", k.vs->name, [a[0] UTF8String], [a[1] intValue]); }
++static int pipes_fd(int fl) { const char *dir = getenv("W64_LEARN_DIR"); if (!dir) return -1; char p[1100]; snprintf(p, sizeof p, "%s/pipelines-%zu.bin", dir, sizeof(pkey)); return open(p, fl, 0600); }
++static id make_pipe(const pkey *kp, id<MTLFunction> vfn, NSDictionary *vbi, id<MTLFunction> pfn) {
++    MTLRenderPipelineDescriptor *d = [[MTLRenderPipelineDescriptor new] autorelease]; d.vertexFunction = vfn; d.fragmentFunction = pfn; d.rasterSampleCount = kp->smp; d.inputPrimitiveTopology = (MTLPrimitiveTopologyClass)kp->tc;
++    MTLVertexDescriptor *v = [MTLVertexDescriptor vertexDescriptor]; uint32_t ub = 0; NSArray *at = vbi[@"attr"];
++    for (NSArray *a in at) { int ok = 0; for (int i = 0; i < kp->nel; i++) if (!strcasecmp(kp->el[i].sem, [a[0] UTF8String]) && kp->el[i].idx == [a[1] unsignedIntValue]) { uint32_t s = kp->el[i].slot, r = [a[2] unsignedIntValue]; v.attributes[r].format = vf(kp->el[i].fmt); v.attributes[r].offset = kp->el[i].off; v.attributes[r].bufferIndex = 30 - s; ok = 1;
++            if (!(ub >> s & 1)) { ub |= 1u << s; MTLVertexBufferLayoutDescriptor *l = v.layouts[30 - s]; uint32_t st = kp->st[s]; l.stride = st ? st : 256; l.stepFunction = !st ? MTLVertexStepFunctionConstant : kp->el[i].cls ? MTLVertexStepFunctionPerInstance : MTLVertexStepFunctionPerVertex; l.stepRate = !st ? 0 : kp->el[i].cls ? kp->el[i].step : 1; if (st && kp->el[i].cls && !kp->el[i].step) { l.stepFunction = MTLVertexStepFunctionConstant; l.stepRate = 0; } } break; }
++        if (!ok) fprintf(stderr, "d3d11: %s reads %s%d, not in the input layout\n", kp->vs, [a[0] UTF8String], [a[1] intValue]); }
+     if (ub) d.vertexDescriptor = v;
+-    for (int i = 0; i < 8; i++) if (k.f[i]) { MTLRenderPipelineColorAttachmentDescriptor *c = d.colorAttachments[i]; c.pixelFormat = (MTLPixelFormat)k.f[i]; if (C.blend) { const uint32_t *b = k.bl + 2 + 8 * (k.bl[1] ? i : 0); uint32_t m = b[7] & 15; c.writeMask = (m & 1 ? MTLColorWriteMaskRed : 0) | (m & 2 ? MTLColorWriteMaskGreen : 0) | (m & 4 ? MTLColorWriteMaskBlue : 0) | (m & 8 ? MTLColorWriteMaskAlpha : 0); if (b[0]) { c.blendingEnabled = YES; c.sourceRGBBlendFactor = bfac(b[1], 0); c.destinationRGBBlendFactor = bfac(b[2], 0); c.rgbBlendOperation = (MTLBlendOperation)(b[3] - 1); c.sourceAlphaBlendFactor = bfac(b[4], 1); c.destinationAlphaBlendFactor = bfac(b[5], 1); c.alphaBlendOperation = (MTLBlendOperation)(b[6] - 1); } } }
+-    if (C.blend) d.alphaToCoverageEnabled = k.bl[0] != 0; if (k.f[8]) { d.depthAttachmentPixelFormat = (MTLPixelFormat)k.f[8]; if (k.f[8] == MTLPixelFormatDepth32Float_Stencil8) d.stencilAttachmentPixelFormat = (MTLPixelFormat)k.f[8]; }
+-    NSError *e = nil; p = [g_dev newRenderPipelineStateWithDescriptor:d error:&e]; if (!p) { fprintf(stderr, "d3d11: pipeline %s + %s: %s\n", k.vs->name, k.ps ? k.ps->name : "-", e.localizedDescription.UTF8String);
++    for (int i = 0; i < 8; i++) if (kp->f[i]) { MTLRenderPipelineColorAttachmentDescriptor *c = d.colorAttachments[i]; c.pixelFormat = (MTLPixelFormat)kp->f[i]; if (kp->hb) { const uint32_t *b = kp->bl + 2 + 8 * (kp->bl[1] ? i : 0); uint32_t m = b[7] & 15; c.writeMask = (m & 1 ? MTLColorWriteMaskRed : 0) | (m & 2 ? MTLColorWriteMaskGreen : 0) | (m & 4 ? MTLColorWriteMaskBlue : 0) | (m & 8 ? MTLColorWriteMaskAlpha : 0); if (b[0]) { c.blendingEnabled = YES; c.sourceRGBBlendFactor = bfac(b[1], 0); c.destinationRGBBlendFactor = bfac(b[2], 0); c.rgbBlendOperation = (MTLBlendOperation)(b[3] - 1); c.sourceAlphaBlendFactor = bfac(b[4], 1); c.destinationAlphaBlendFactor = bfac(b[5], 1); c.alphaBlendOperation = (MTLBlendOperation)(b[6] - 1); } } }
++    if (kp->hb) d.alphaToCoverageEnabled = kp->bl[0] != 0; if (kp->f[8]) { d.depthAttachmentPixelFormat = (MTLPixelFormat)kp->f[8]; if (kp->f[8] == MTLPixelFormatDepth32Float_Stencil8) d.stencilAttachmentPixelFormat = (MTLPixelFormat)kp->f[8]; }
++    NSError *e = nil; id p = [g_dev newRenderPipelineStateWithDescriptor:d error:&e]; if (!p) { fprintf(stderr, "d3d11: pipeline %s + %s: %s\n", kp->vs, kp->ps[0] ? kp->ps : "-", e.localizedDescription.UTF8String);
+         static int nlog; if (nlog++ < 12) { MTLVertexDescriptor *vd = d.vertexDescriptor; for (int i = 0; i < 31; i++) { MTLVertexAttributeDescriptor *a = vd.attributes[i]; if (a.format == MTLVertexFormatInvalid) continue;
              MTLVertexBufferLayoutDescriptor *l = vd.layouts[a.bufferIndex]; fprintf(stderr, "d3d11:   attr %d fmt %lu off %lu buf %lu stride %lu step %lu/%lu\n", i, (unsigned long)a.format, (unsigned long)a.offset, (unsigned long)a.bufferIndex, (unsigned long)l.stride, (unsigned long)l.stepFunction, (unsigned long)l.stepRate); }
              for (int i = 0; i < 8; i++) { MTLRenderPipelineColorAttachmentDescriptor *c = d.colorAttachments[i]; if (c.pixelFormat) fprintf(stderr, "d3d11:   color %d fmt %lu blend %d\n", i, (unsigned long)c.pixelFormat, (int)c.blendingEnabled); }
-             fprintf(stderr, "d3d11:   depth %lu stencil %lu samples %lu\n", (unsigned long)d.depthAttachmentPixelFormat, (unsigned long)d.stencilAttachmentPixelFormat, (unsigned long)d.rasterSampleCount); } } g_pso[kd] = p ? p : [NSNull null]; [p release]; return p; }
+-            fprintf(stderr, "d3d11:   depth %lu stencil %lu samples %lu\n", (unsigned long)d.depthAttachmentPixelFormat, (unsigned long)d.stencilAttachmentPixelFormat, (unsigned long)d.rasterSampleCount); } } g_pso[kd] = p ? p : [NSNull null]; [p release]; return p; }
++            fprintf(stderr, "d3d11:   depth %lu stencil %lu samples %lu\n", (unsigned long)d.depthAttachmentPixelFormat, (unsigned long)d.stencilAttachmentPixelFormat, (unsigned long)d.rasterSampleCount); } } return p; }
++static id pipe_for(const pkey *kp, id<MTLFunction> vfn, NSDictionary *vbi, id<MTLFunction> pfn) { @autoreleasepool {
++    uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); int mine; W64Made *m = made_claim([NSData dataWithBytes:kp length:sizeof *kp], &mine);
++    if (mine) { m->pipe = make_pipe(kp, vfn, vbi, pfn); made_done(m); if (!g_warming && m->pipe) { int f = pipes_fd(O_WRONLY | O_CREAT | O_APPEND); if (f >= 0) { write(f, kp, sizeof *kp); close(f); } } }
++    made_late("pipeline", kp->vs, t); return m->pipe; } }
++static int warm_fn(const char *name, id<MTLFunction> *fn, id *bi) {   /* only what an earlier run already rewrote */
++    NSString *s = [NSString stringWithUTF8String:name]; *fn = [g_lib newFunctionWithName:s]; *bi = [g_bind[s] retain]; if (*fn || *bi) return 1;
++    char p[1200]; snprintf(p, sizeof p, "%s/%s.json", getenv("W64_LEARN_DIR"), name); if (access(p, R_OK)) return 0;
++    made_shader(name, 0, 0, 0, 0, 0, fn, bi); return *fn != nil; }
++static void warm_start(void) {
++    if (getenv("W64_NOWARM")) return; int f = pipes_fd(O_RDONLY); if (f < 0) return; struct stat st; fstat(f, &st); size_t n = st.st_size / sizeof(pkey); pkey *k = malloc(n * sizeof *k + 1); n = read(f, k, n * sizeof *k) / sizeof *k; close(f);
++    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); static _Atomic int made;
++        dispatch_apply(n, DISPATCH_APPLY_AUTO, ^(size_t i) { @autoreleasepool { g_warming = 1; id<MTLFunction> v = nil, p = nil; id vb = nil, pb = nil;
++            if (warm_fn(k[i].vs, &v, &vb) && (!k[i].ps[0] || warm_fn(k[i].ps, &p, &pb))) { pipe_for(&k[i], v, vb, p); made++; } [v release]; [p release]; [vb release]; [pb release]; g_warming = 0; } });
++        fprintf(stderr, "d3d11: %d of %zu pipelines ready %.1f s after the device\n", made, n, (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t) / 1e9); free(k); }); }
++static id<MTLRenderPipelineState> pso(void) {
++    struct { obj *vs, *ps, *il; uint32_t st[16], f[9], smp, tc; uint32_t bl[66]; } k; memset(&k, 0, sizeof k); k.vs = C.s[VS].sh; k.ps = C.s[PS].sh; k.il = C.il; for (int i = 0; i < 16; i++) k.st[i] = C.vb[i] ? C.vbs[i] : 0;
++    k.smp = 1; for (int i = 0; i < 8; i++) if (C.rtv[i]) { k.f[i] = (uint32_t)C.rtv[i]->tex.pixelFormat; k.smp = (uint32_t)C.rtv[i]->tex.sampleCount; } if (C.dsv) { k.f[8] = (uint32_t)C.dsv->tex.pixelFormat; k.smp = (uint32_t)C.dsv->tex.sampleCount; } if (C.blend) memcpy(k.bl, C.blend->st, 264); k.tc = C.topo == 1 ? 1 : C.topo <= 3 ? 2 : 3;
++    static __typeof__(k) lk; static id lp; if (lp && !memcmp(&k, &lk, sizeof k)) return lp == [NSNull null] ? nil : lp;
++    NSData *kd = [NSData dataWithBytes:&k length:sizeof k]; id p = g_pso[kd]; if (p) { lk = k; lp = p; return p == [NSNull null] ? nil : p; }
++    pkey q; memset(&q, 0, sizeof q); strlcpy(q.vs, k.vs->name, 64); if (k.ps) strlcpy(q.ps, k.ps->name, 64); if (k.il) { q.nel = k.il->nel; memcpy(q.el, k.il->el, sizeof q.el); }
++    memcpy(q.st, k.st, sizeof q.st); memcpy(q.f, k.f, sizeof q.f); q.smp = k.smp; q.tc = k.tc; q.hb = C.blend != 0; memcpy(q.bl, k.bl, sizeof q.bl);
++    p = pipe_for(&q, k.vs->fn, k.vs->bi, k.ps ? k.ps->fn : nil); g_pso[kd] = p ? p : [NSNull null]; return p; }
 +/* a shader's binding table as C data: bindstage runs for every draw, and walking the dictionary there costs milliseconds */
 +struct bslot { uint8_t slot, ix, tex; uint32_t st; };
 +typedef struct { NSDictionary *src; int lens, ncb, nsrv, nuav, nsamp; struct bslot e[]; } bmap;
@@ -845,7 +914,7 @@ index 6b615ac..4d02466 100644
  /* a geometry shader that only passes vertices on and picks the slice is built into a second form of each vertex shader it fits */
  static obj *slice_vs(obj *vs, obj *gs) { for (int i = 0; i < 8; i++) if (vs->vgs[i] == gs) return vs->var[i]; NSString *s = [NSString stringWithFormat:@"%s__%s", vs->name, gs->name]; obj *o = 0; id<MTLFunction> mf = nil; id mb = nil; if (!g_bind[s] && vs->code && gs->code) made_shader(s.UTF8String, vs->code, vs->ncode, gs->code, gs->ncode, gs->name, &mf, &mb);
      if (g_bind[s] || mb) { o = mk(K_SH, "ID3D11VertexShader", "ID3D11DeviceChild"); snprintf(o->name, 64, "%s", s.UTF8String); o->fn = mf ?: [g_lib newFunctionWithName:s]; o->bi = mb ?: [g_bind[s] retain]; } else fprintf(stderr, "d3d11: no form of %s for %s\n", vs->name, gs->name); for (int i = 0; i < 8; i++) if (!vs->vgs[i]) { vs->vgs[i] = gs; vs->var[i] = o; break; } return o; }
-@@ -401,7 +522,7 @@ static void bindstage(int s, id enc) {
+@@ -401,7 +561,7 @@ static void bindstage(int s, id enc) {
  static void d11x(int indexed, uint32_t n, uint32_t ni, uint32_t first, int32_t base, uint32_t si);
  /* tessellation, or a geometry shader that is more than a pass-through, runs through the Direct3D 12 path (d3d12.h d11x) */
  static int x11(void) { return g_hs || g_ds || (g_gs && !g_gs->bi); }
@@ -854,7 +923,7 @@ index 6b615ac..4d02466 100644
  static int predraw_(void) {
      if (g_gs || g_hs || g_ds) { static int n; if (n++ < 5) fprintf(stderr, "d3d11: draw with a geometry or tessellation shader skipped\n"); return 0; }
      if (!C.s[VS].sh || !C.s[VS].sh->fn || (C.s[PS].sh && !C.s[PS].sh->fn) || C.topo < 1 || C.topo > 5) return 0;
-@@ -423,18 +544,18 @@ static int d11state(id<MTLRenderCommandEncoder> e) {
+@@ -423,18 +583,18 @@ static int d11state(id<MTLRenderCommandEncoder> e) {
  X(DrawIndexedInstanced, void, uint32_t n, uint32_t i, uint32_t f, int32_t b, uint32_t fi_) { dri(n, i, f, b, fi_); }
  X(DrawInstancedIndirect, void, obj *b, uint32_t o) { if (predraw()) [g_re drawPrimitives:prim() indirectBuffer:b->buf indirectBufferOffset:o]; }
  X(DrawIndexedInstancedIndirect, void, obj *b, uint32_t o) { if (C.ib && predraw()) [g_re drawIndexedPrimitives:prim() indexType:C.ibf == 57 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32 indexBuffer:C.ib->buf indexBufferOffset:C.ibo indirectBuffer:b->buf indirectBufferOffset:o]; }
@@ -878,7 +947,7 @@ index 6b615ac..4d02466 100644
      if (r->tex) upload(r, sub, p, rp, dp, box); }
  static void copysub(obj *d, uint32_t ds, uint32_t x, uint32_t y, uint32_t z, obj *s, uint32_t ss, const uint32_t *box) {
      id<MTLBlitCommandEncoder> e = blit();
-@@ -451,14 +572,21 @@ static void copysub(obj *d, uint32_t ds, uint32_t x, uint32_t y, uint32_t z, obj
+@@ -451,19 +611,26 @@ static void copysub(obj *d, uint32_t ds, uint32_t x, uint32_t y, uint32_t z, obj
  X(CopySubresourceRegion1, void, obj *d, uint32_t ds, uint32_t x, uint32_t y, uint32_t z, obj *s, uint32_t ss, const uint32_t *box, uint32_t fl) { copysub(d, ds, x, y, z, s, ss, box); wrote(d); }   /* the copy flags only allow a driver to skip work */
  X(CopyResource, void, obj *d, obj *s) { uint32_t n = d->kind == K_BUF ? 1 : d->mips * d->arr; for (uint32_t i = 0; i < n; i++) copysub(d, i, 0, 0, 0, s, i, 0); wrote(d); }
  X(GenerateMips, void, obj *v) { if (v->tex && v->tex.mipmapLevelCount > 1) { id<MTLBlitCommandEncoder> e = blit(); [e generateMipmapsForTexture:v->tex]; [e endEncoding]; } }
@@ -904,7 +973,13 @@ index 6b615ac..4d02466 100644
  X(SetPredication, void, obj *p, int v) { if (p) { static int n; if (n++ < 3) fprintf(stderr, "d3d11: predication ignored\n"); } }
  /* ---- devices, DXGI */
  static int init(void) {
-@@ -493,8 +621,44 @@ static void swsize(void *hwnd, uint32_t *w, uint32_t *h) {
+     if (g_dev) return 1; g_dev = MTLCreateSystemDefaultDevice(); if (!g_dev) return 0; g_q = [g_dev newCommandQueue]; g_pso = [NSMutableDictionary new]; g_vis = [g_dev newBufferWithLength:65536 options:MTLResourceStorageModeShared]; const char *dir = getenv("W64_SHADERS"); NSString *base = dir ? [NSString stringWithUTF8String:dir] : [[NSBundle mainBundle] resourcePath]; NSError *e = nil;
+-    g_lib = [g_dev newLibraryWithURL:[NSURL fileURLWithPath:[base stringByAppendingPathComponent:@"shaders.metallib"]] error:&e]; NSData *j = [NSData dataWithContentsOfFile:[base stringByAppendingPathComponent:@"shaders.json"]]; if (j) g_bind = [[NSJSONSerialization JSONObjectWithData:j options:0 error:nil] retain];
++    g_lib = [g_dev newLibraryWithURL:[NSURL fileURLWithPath:[base stringByAppendingPathComponent:@"shaders.metallib"]] error:&e]; NSData *j = [NSData dataWithContentsOfFile:[base stringByAppendingPathComponent:@"shaders.json"]]; if (j) g_bind = [[NSJSONSerialization JSONObjectWithData:j options:0 error:nil] retain]; warm_start();
+     MTLSamplerDescriptor *s = [[MTLSamplerDescriptor new] autorelease]; s.minFilter = s.magFilter = MTLSamplerMinMagFilterLinear; s.mipFilter = MTLSamplerMipFilterLinear; g_defsamp = [g_dev newSamplerStateWithDescriptor:s];
+     fprintf(stderr, "d3d11: %s, %lu shaders\n", g_dev.name.UTF8String, g_lib ? (unsigned long)g_lib.functionNames.count : 0ul); g_device = mk(K_DEV, "ID3D11Device1", "ID3D11Device"); g_ctx = mk(K_CTX, "ID3D11DeviceContext1", "ID3D11DeviceChild ID3D11DeviceContext"); return 1; }
+ W64(d3d11, D3D11CreateDevice, uint32_t, void *ad, uint32_t ty, void *sw, uint32_t fl, const uint32_t *lv, uint32_t nl, uint32_t sdk, obj **dev, uint32_t *fl_out, obj **ctx) { @autoreleasepool { if (!init()) return 0x887a0004u; uint32_t L = 0xb000; if (lv && nl) { L = 0; for (uint32_t i = 0; i < nl && !L; i++) if (lv[i] <= 0xb000) L = lv[i]; if (!L) return E_INVALIDARG; } if (fl_out) *fl_out = L; if (dev) { *dev = g_device; c_addref(g_device); } if (ctx) { *ctx = g_ctx; c_addref(g_ctx); } return 0; } }
+@@ -493,8 +660,44 @@ static void swsize(void *hwnd, uint32_t *w, uint32_t *h) {
      if (!*w || !*h) { NSView *v = w64_view(hwnd); __block NSSize z = {0, 0}; void (^g)(void) = ^{ z = v.bounds.size; }; if (pthread_main_np()) g(); else dispatch_sync(dispatch_get_main_queue(), g);
          if (!*w) *w = z.width; if (!*h) *h = z.height; }
      if (!*w) *w = 1; if (!*h) *h = 1; }
@@ -950,7 +1025,7 @@ index 6b615ac..4d02466 100644
      fprintf(stderr, "d3d11: swap chain %ux%u (asked %ux%u), format %u, view %s\n", s->st[0], s->st[1], aw, ah, s->st[4], v ? "ok" : "MISSING");
      s->layer = [CAMetalLayer layer]; s->layer.device = g_dev; s->layer.pixelFormat = MTLPixelFormatBGRA8Unorm; s->layer.framebufferOnly = NO; s->layer.drawableSize = CGSizeMake(s->st[0], s->st[1]); s->layer.frame = v.bounds; s->layer.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable; CAMetalLayer *ly = [s->layer retain]; __block NSWindow *wn = nil; void (^at)(void) = ^{ [CATransaction begin]; [CATransaction setDisableActions:YES];
          /* the game's layer sits on top of the window's own layer, filling it: replacing the layer of a layer-backed view is
-@@ -530,7 +694,7 @@ static void present_draw(id<MTLTexture> src, id<MTLTexture> dst) {
+@@ -530,7 +733,7 @@ static void present_draw(id<MTLTexture> src, id<MTLTexture> dst) {
      MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor]; rp.colorAttachments[0].texture = dst; rp.colorAttachments[0].loadAction = MTLLoadActionDontCare; rp.colorAttachments[0].storeAction = MTLStoreActionStore;
      id<MTLRenderCommandEncoder> r = [(g_pcb ? g_pcb : cb()) renderCommandEncoderWithDescriptor:rp]; if (pe2_present_fence) [r waitForFence:pe2_present_fence beforeStages:MTLRenderStageFragment]; [r setRenderPipelineState:g_blitp]; [r setFragmentTexture:src atIndex:0]; [r drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3]; [r endEncoding];
  }
@@ -959,7 +1034,7 @@ index 6b615ac..4d02466 100644
      if (dr) { MTLPixelFormat p = s->back->tex.pixelFormat; id<MTLTexture> src = s->back->tex;
          /* a window layer takes BGRA, not RGBA (Apple's drivers refuse RGBA8 and keep the old format) */
          MTLPixelFormat lf = p == MTLPixelFormatRGBA8Unorm ? MTLPixelFormatBGRA8Unorm : p == MTLPixelFormatRGBA8Unorm_sRGB ? MTLPixelFormatBGRA8Unorm_sRGB : p;
-@@ -539,8 +703,11 @@ static void present_draw(id<MTLTexture> src, id<MTLTexture> dst) {
+@@ -539,8 +742,11 @@ static void present_draw(id<MTLTexture> src, id<MTLTexture> dst) {
              id<MTLBlitCommandEncoder> e = [cb() blitCommandEncoder]; [e copyFromTexture:src sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(src.width, src.height, 1) toTexture:dr.texture destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)]; [e endEncoding];
          } else present_draw(src, dr.texture);   /* another format or size (Retina, a resized window): drawn, not copied; nothing was shown before */
          [cb() presentDrawable:dr]; }
@@ -1472,7 +1547,7 @@ index 73be0f1..46c1e1a 100644
  WM(waveInStart, uint32_t, win_ *o) { if (!o) return 5; o->run = 1; return AudioQueueStart(o->q, NULL) ? 1 : 0; }
  WM(waveInStop, uint32_t, win_ *o) { if (!o) return 5; o->run = 0; AudioQueuePause(o->q); return 0; }
 diff --git a/w64/user32.m b/w64/user32.m
-index 10a223e..879cb9d 100644
+index 10a223e..e573e78 100644
 --- a/w64/user32.m
 +++ b/w64/user32.m
 @@ -41,7 +41,7 @@
@@ -1484,6 +1559,16 @@ index 10a223e..879cb9d 100644
  static void post(w64win *w, uint32_t m, uint64_t wp, int64_t lp) { if (w && m == 0x200) { pthread_mutex_lock(&g_m); for (uint32_t i = g_qr; i != g_qw; i++) { msg64 *x = &g_q[i % 4096]; if (x->h == w && x->m == m && (i + 1 == g_qw)) { x->w = wp; x->l = lp; x->x = (int)g_mx; x->y = (int)g_my; pthread_mutex_unlock(&g_m); return; } } pthread_mutex_unlock(&g_m); } postt(w ? w->tid : self(), w, m, wp, lp); }
  static int quit_take(uint32_t me, int rm, int *code); W64_LINK WINAPI64 void w_user32_PostQuitMessage(int c);
  /* a message sent to another thread's window runs on that thread, when it next looks at its messages */
+@@ -136,7 +136,8 @@ static void mouse_watch(void) {   /* main thread, once */
+             case NSEventTypeKeyUp: keyev(w, e.keyCode, 0, 0); fwd = 0; break;
+             case NSEventTypeFlagsChanged: if ((e.modifierFlags & NSEventModifierFlagCommand) && (g_clip || g_hide) && !g_letgo) { g_letgo = 1; mouse_apply(); }   /* Command gives the pointer back */
+                 { uint32_t vk = km[e.keyCode & 127][0]; if ((vk == 0x5b || vk == 0x5c) && (w->kid || w->menu || w->owner)) { int dn = (e.modifierFlags & NSEventModifierFlagCommand) != 0; g_key[0x11] = g_key[0xa2] = dn ? 0x80 : 0; post(w, dn ? 0x100 : 0x101, 0x11, 1 | 0x1dll << 16 | (dn ? 0 : 3ll << 30)); } else if (vk) keyev(w, e.keyCode, !g_key[vk], 0); break; }
+-            case NSEventTypeMouseMoved: case NSEventTypeLeftMouseDragged: case NSEventTypeRightMouseDragged: case NSEventTypeOtherMouseDragged: g_mx = p.x; g_my = H - p.y; { static double fx, fy; fx += e.deltaX; fy += e.deltaY; int ix = (int)fx, iy = (int)fy; fx -= ix; fy -= iy; if (ix || iy) { rawpush(0, ix, iy, 0, 0, 0, 0, 0); if (w64_input_tap) w64_input_tap(2, ix, iy); } } mouse(w, 0x200, 0, 0, 0, 0); break;
++            case NSEventTypeMouseMoved: case NSEventTypeLeftMouseDragged: case NSEventTypeRightMouseDragged: case NSEventTypeOtherMouseDragged: g_mx = p.x; g_my = H - p.y; { static double fx, fy; CGEventRef ce = e.CGEvent;   /* raw input is the device's own counts, before the pointer acceleration; a posted event has none */
++                double ux = ce ? CGEventGetDoubleValueField(ce, kCGEventUnacceleratedPointerMovementX) : 0, uy = ce ? CGEventGetDoubleValueField(ce, kCGEventUnacceleratedPointerMovementY) : 0; int un = ux || uy; fx += un ? ux : e.deltaX; fy += un ? uy : e.deltaY; int ix = (int)fx, iy = (int)fy; fx -= ix; fy -= iy; if (ix || iy) { rawpush(0, ix, iy, 0, 0, 0, 0, 0); if (w64_input_tap) w64_input_tap(2, ix, iy); } } mouse(w, 0x200, 0, 0, 0, 0); break;
+             case NSEventTypeLeftMouseDown: if (g_letgo) { g_letgo = 0; mouse_apply(); }   /* a click in the game takes it again */
+                 if (getenv("PE2_INPUTLOG")) fprintf(stderr, "w64: left down in window %p (ours %d) at %.0f,%.0f\n", (void *)e.window, of(e.window) != 0, p.x, H - p.y);
+                 g_mx = p.x; g_my = H - p.y; mouse(w, e.clickCount == 2 ? 0x203 : 0x201, 1, 1, 1, 0); break; case NSEventTypeLeftMouseUp: g_mx = p.x; g_my = H - p.y; mouse(w, 0x202, 1, 0, 2, 0); break;
 diff --git a/w64/win.h b/w64/win.h
 index 5814210..5f9915d 100644
 --- a/w64/win.h

@@ -6,8 +6,10 @@ lock=../testruns/.lock
 mkdir -p ../testruns
 mkdir "$lock" || exit 2
 echo "macplayer pid=$$" > "$lock/owner"
+# kill -9 during SteamAPI_Init can wedge the Steam client (no game starts until Steam restarts): TERM first, then wait
+stop(){ kill "$1" 2>/dev/null || return 0; for _ in 1 2 3 4 5; do kill -0 "$1" 2>/dev/null || return 0; sleep 1; done; kill -9 "$1" 2>/dev/null || true; }
 cleanup(){
-    if [ -n "${pid:-}" ]; then kill -9 "$pid" 2>/dev/null || true; fi
+    if [ -n "${pid:-}" ]; then stop "$pid"; fi
     rm "$lock/owner"
     rmdir "$lock"
 }
@@ -58,9 +60,7 @@ for ((i=0;i<${SECONDS_LIMIT:-32};i++)); do
         fi
     fi
 done
-kill "$pid" 2>/dev/null || true
-sleep 1
-kill -9 "$pid" 2>/dev/null || true
+stop "$pid"
 wait "$pid" || true
 pid=
 grep '^macplayer: frame=' player.log | tail -20 || true
