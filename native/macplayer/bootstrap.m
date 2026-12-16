@@ -75,7 +75,7 @@ static int launch(int argc,const char **argv){
         id<MTLDevice> gpu=MTLCreateSystemDefaultDevice();
         if(!getenv("MAC_NOSHADERCACHE")) shaders_install(gpu,[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"Shaders"]);
         id<MTLCommandBuffer> sample=[[gpu newCommandQueue] commandBuffer];
-        if(!getenv("MAC_NOMETALOPT")) metalopt_install(gpu,sample);
+        if(!getenv("MAC_NOMETALOPT")) metalopt_install(gpu);
         pacing_install(sample);
         if(getenv("MAC_PSO")) log_pipelines();
         [app run];
