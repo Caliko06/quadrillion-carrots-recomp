@@ -30,25 +30,6 @@ static OSStatus start_audio(AudioUnit unit){
 __attribute__((used,section("__DATA,__interpose")))
 static const struct {void *replacement,*original;} sound={start_audio,AudioOutputUnitStart};
 
-// The player reads -[NSEvent deltaX/Y], which carries macOS pointer acceleration. The Windows game gets raw mouse
-// counts, so the same hand movement must always turn the camera by the same angle.
-static CGFloat (*delta_x)(NSEvent *,SEL),(*delta_y)(NSEvent *,SEL);
-static CGFloat raw(NSEvent *e,CGFloat accelerated,CGEventField field){
-    switch(e.type){
-        case NSEventTypeMouseMoved: case NSEventTypeLeftMouseDragged:
-        case NSEventTypeRightMouseDragged: case NSEventTypeOtherMouseDragged: break;
-        default: return accelerated;
-    }
-    CGEventRef c=e.CGEvent;
-    if(!c) return accelerated;
-    double x=CGEventGetDoubleValueField(c,kCGEventUnacceleratedPointerMovementX);
-    double y=CGEventGetDoubleValueField(c,kCGEventUnacceleratedPointerMovementY);
-    if(x==0 && y==0) return accelerated;   // synthetic events do not fill the raw fields
-    return field==kCGEventUnacceleratedPointerMovementX?x:y;
-}
-static CGFloat raw_x(NSEvent *e,SEL s){return raw(e,delta_x(e,s),kCGEventUnacceleratedPointerMovementX);}
-static CGFloat raw_y(NSEvent *e,SEL s){return raw(e,delta_y(e,s),kCGEventUnacceleratedPointerMovementY);}
-
 // MAC_PSO=1: log every Metal library and pipeline the player makes, and how long the render thread waited for it.
 #import <Metal/Metal.h>
 static double ms(uint64_t since){return (clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-since)/1e6;}
@@ -65,6 +46,11 @@ static void log_pipelines(void){
     WRAP(newRenderPipelineStateWithDescriptor:error:,id,(id,SEL,id,NSError **),
         ^id(id d,MTLRenderPipelineDescriptor *p,NSError **e){uint64_t t=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);id r=old(d,s,p,e);made("pipeline",p.label,t);return r;},,)
 }
+
+#include <os/lock.h>
+#include "shadercache.h"
+#include "input.h"
+#include "pacing.h"
 
 // The player variation has no MainMenu.nib. Bind Unity's own application and delegate, and give it a minimal menu
 // (without one, Cmd-Q does nothing).
@@ -83,10 +69,10 @@ static int launch(int argc,const char **argv){
         item.submenu=menu;
         [bar addItem:item];
         app.mainMenu=bar;
-        if(!getenv("MAC_ACCEL")){
-            delta_x=(void *)method_setImplementation(class_getInstanceMethod(NSEvent.class,@selector(deltaX)),(IMP)raw_x);
-            delta_y=(void *)method_setImplementation(class_getInstanceMethod(NSEvent.class,@selector(deltaY)),(IMP)raw_y);
-        }
+        input_install();
+        id<MTLDevice> gpu=MTLCreateSystemDefaultDevice();
+        if(!getenv("MAC_NOSHADERCACHE")) shaders_install(gpu,[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"Shaders"]);
+        pacing_install([[gpu newCommandQueue] commandBuffer]);
         if(getenv("MAC_PSO")) log_pipelines();
         [app run];
     }

@@ -24,11 +24,11 @@ static Bits fp(cpu_t *c,int i){
     return (Bits){.u=i<4?c->x[i].q[0]:a64_slot(c,i)};
 }
 typedef void (*Thunk)(cpu_t *,U);
-typedef struct {const char *name; Thunk call;} Entry;
+typedef struct {const char *name; Thunk call; int narrow;} Entry;
 #if __has_include("signatures.inc")
 #include "signatures.inc"
 #else
-static const Entry signatures[]={{NULL,NULL}};
+static const Entry signatures[]={{NULL,NULL,0}};
 #endif
 typedef struct {U fn; const char *name; Thunk call;} Callback;
 static Callback slots[16384];
@@ -39,9 +39,15 @@ static U callback(U fn,const char *name){
     if(k>=16384) abort();
     slots[k]=(Callback){fn,strdup(name)};
     for(const Entry *e=signatures;e->name;e++){
-        if(!strcmp(name,e->name)){slots[k].call=e->call;break;}
+        // calls that only differ in a bool, a byte or a short wait for a run that proves them: MAC_NARROW=1
+        if(!strcmp(name,e->name)){if(!e->narrow || getenv("MAC_NARROW")) slots[k].call=e->call; break;}
     }
     return (U)&slots[k];
+}
+// for callbacks handed over again and again (Resources.UnloadUnusedAssets passes two each time): one slot per function
+static U callback_once(U fn,const char *name){
+    for(unsigned k=used;k--;) if(slots[k].fn==fn && !slots[k].call) return (U)&slots[k];
+    return callback(fn,name);
 }
 typedef U (*Native)(U,U,U,U,U,U,U,U);
 extern U guarded_call(void *,void *,U *);
@@ -68,6 +74,9 @@ void call_native(void *cpu,void *slot){
                              a64_slot(c,4),a64_slot(c,5),a64_slot(c,6),a64_slot(c,7));
     if(cb->fn==frame_count) sample_frames(c->r[0]);
 }
+static int windows_player(void){return 2;}   // RuntimePlatform.WindowsPlayer
+// the game looks for the saved pipelines of its own platform, and only the Mac ones are usable here
+static int (*collection_platform)(U); static int windows_collection(U x){int p=collection_platform(x); return p==1?2:p;}
 static U invoke(const char *name,U rva,U *args){
     static pthread_once_t once=PTHREAD_ONCE_INIT;
     pthread_once(&once,start);
@@ -75,6 +84,13 @@ static U invoke(const char *name,U rva,U *args){
     if(!strcmp(name,"add_internal_call")){
         if(trace) fprintf(stderr,"+ %s\n",(char *)args[0]);
         watch((char *)args[0],args[1]);
+        // The game is the Windows build and branches on this: on any other system it opens the pause menu when it loses the
+        // focus, reports another device type and picks other button prompts. What depends on the GPU asks for Metal instead.
+        // Only with MAC_WINPLATFORM=1: not proven in a running game yet.
+        if(!strcmp((char *)args[0],"UnityEngine.Application::get_platform") && getenv("MAC_WINPLATFORM")) args[1]=(U)windows_player;
+        if(!strcmp((char *)args[0],"UnityEngine.Rendering.GraphicsStateCollection::get_runtimePlatform_Injected") && getenv("MAC_WINPLATFORM")){
+            collection_platform=(void *)args[1]; args[1]=(U)windows_collection;
+        }
         args[1]=callback(args[1],(char *)args[0]);
     } else if(!strcmp(name,"set_data_dir")){
         fprintf(stderr,"data dir %s\n",(char *)args[0]);
@@ -89,6 +105,14 @@ static U invoke(const char *name,U rva,U *args){
         for(int i=0;i<7;i++) mem[i]=callback(((U *)args[0])[i],name);
         args[0]=(U)mem;
     }
+    // Every other function pointer the player passes in. Without this the lifted code jumps to native code and the
+    // process ends ("w64: no code at ..."), e.g. the first time the game unloads unused assets.
+    static const struct {const char *name; int at[2];} pointers[]={
+        {"unity_liveness_allocate_struct",{2,4}},{"class_for_each",{0,-1}},{"debug_foreach_method",{0,-1}},
+        {"gc_foreach_heap",{0,-1}},{"gchandle_foreach_get_target",{0,-1}},{"current_thread_walk_frame_stack",{0,-1}},
+        {"thread_walk_frame_stack",{1,-1}}};
+    for(unsigned i=0;i<sizeof pointers/sizeof *pointers;i++) if(!strcmp(name,pointers[i].name))
+        for(int k=0;k<2;k++) if(pointers[i].at[k]>=0) args[pointers[i].at[k]]=callback_once(args[pointers[i].at[k]],name);
     if(entering && !strcmp(name,"raise_exception")) raise_managed(args[0],m5_mod.base+rva);
     U r=a64_call64(m5_mod.base+rva,8,args);
     if(trace) fprintf(stderr,"= %s %llx\n",name,r);

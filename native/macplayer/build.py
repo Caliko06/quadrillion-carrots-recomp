@@ -26,6 +26,7 @@ if not app.exists():
     run('cp','-c',out/'stock/Resources/unity default resources',out/'resources.tmp')
     (out/'resources.tmp').replace(data/'Resources/unity default resources')
 run(root/'build/shaders/venv/bin/python',here/'metal.py',*sys.argv[1:])
+run(sys.executable,here/'picture.py',data,'100','fsr')   # full resolution, as the original
 guest.mkdir(exist_ok=True)
 for name in ['GameAssembly.dll','baselib.dll']:
     clone(root/'game'/name,guest/name)
@@ -38,8 +39,8 @@ local = out/'home/Library/Application Support/OWN IT SOLUTIONS/Quadrillion Carro
 local.mkdir(parents=True, exist_ok=True)
 for folder in ('Game','Platform'):
     clone(root/'build/save-backup'/folder, local/folder)
-run('clang','-dynamiclib',here/'bootstrap.m','-framework','Cocoa','-framework','AudioUnit','-framework','Metal','-o',contents/'Frameworks/Startup.dylib')
-run('clang','-O2',here/'launch.c','-o',contents/'MacOS/Carrots')
+run('clang','-O2','-dynamiclib',here/'bootstrap.m','-framework','Cocoa','-framework','AudioUnit','-framework','Metal','-framework','QuartzCore','-o',contents/'Frameworks/Startup.dylib')
+run('clang','-O2',here/'launch.c','-framework','CoreGraphics','-o',contents/'MacOS/Carrots')
 icon = root/'Quadrillion Carrots.app/Contents/Resources/QuadrillionCarrots.icns'
 if icon.exists(): run('cp',icon,contents/'Resources')
 (contents/'Info.plist').write_bytes(plistlib.dumps(dict(

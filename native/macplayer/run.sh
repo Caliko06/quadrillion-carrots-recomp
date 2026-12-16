@@ -1,5 +1,7 @@
 #!/bin/bash
 set -eu
+# The owner works on the Mac mini: tests never open the game there. They run on the Air (native/air.sh).
+if [ "$(sysctl -n hw.model)" = Mac16,10 ] && [ -z "${OWNER_ASKED:-}" ]; then echo "no se prueba en la Mini; usa native/air.sh" >&2; exit 9; fi
 cd "$(dirname "$0")/../../build/macplayer"
 # one game at a time on this machine (GPU, Steam): wait for the turn
 lock=../testruns/.lock
@@ -28,7 +30,7 @@ fi
 export DAISY_STEAMCLIENT="$HOME/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamclient.dylib"
 export HOME="$PWD/home" CFFIXED_USER_HOME="$PWD/home" W64_ROOT="$PWD/data" W64_MUTE=1 MAC_LOG="$PWD/player.log"
 ulimit -c 0
-./UnityPlayer.app/Contents/MacOS/Carrots -screen-fullscreen "${MAC_FULL:-1}" -screen-width "${MAC_WIDTH:-1920}" -screen-height "${MAC_HEIGHT:-1080}" "$@" >run.log 2>&1 &
+./UnityPlayer.app/Contents/MacOS/Carrots ${MAC_WIDTH:+-screen-fullscreen "${MAC_FULL:-1}" -screen-width "$MAC_WIDTH" -screen-height "$MAC_HEIGHT"} "$@" >run.log 2>&1 &
 pid=$!
 echo "$pid" >pid
 
@@ -47,7 +49,9 @@ for ((i=0;i<${SECONDS_LIMIT:-32};i++)); do
             capture menu
             echo "Enter pid=$pid t=$i"
             ./ginput "$pid" key 36 80
-            state=menu
+            state=menu; pressed=$i
+        elif [ "$state" = menu ] && ((i-pressed>=10)) && ! grep -q 'loaded=.* 3' player.log; then
+            ./ginput "$pid" key 36 80; pressed=$i   # the window was not in front yet
         elif [ "$state" = menu ] && grep -q 'loaded=.* 3' player.log &&
             grep -q "Field .*generates" player.log; then
             sleep 4

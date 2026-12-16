@@ -1,6 +1,7 @@
 // The app's main executable: prepares the environment and becomes Unity's player (same process, same bundle).
 // Layout: <root>/<Name>.app, <root>/data (Windows root the lifted code sees), <root>/home (save and preferences).
 // Anything already set in the environment wins, so the tests run this same program with their own folders.
+#include <CoreGraphics/CoreGraphics.h>
 #include <mach-o/dyld.h>
 #include <limits.h>
 #include <stdio.h>
@@ -29,8 +30,12 @@ int main(int argc,char **argv){
     if(more) insert=join(join(insert,":"),more);
     setenv("DYLD_INSERT_LIBRARIES",insert,1);
     char *player=join(contents,"/MacOS/UnityPlayer");
+    // The display's real pixels: text and icons are drawn one to one. The 3D scene is scaled on its own (picture.py).
+    CGDisplayModeRef mode=CGDisplayCopyDisplayMode(CGMainDisplayID()); char width[16],height[16];
+    snprintf(width,sizeof width,"%zu",mode?CGDisplayModeGetPixelWidth(mode):1920);
+    snprintf(height,sizeof height,"%zu",mode?CGDisplayModeGetPixelHeight(mode):1080);
     char *fixed[]={player,"-logFile",(char *)log,"-force-metal","-disable-crash-handler",
-        "-screen-fullscreen","1","-screen-width","1920","-screen-height","1080"};
+        "-screen-fullscreen","1","-screen-width",width,"-screen-height",height};
     int k=sizeof fixed/sizeof *fixed;
     char **args=calloc(k+argc+1,sizeof *args);
     memcpy(args,fixed,sizeof fixed);

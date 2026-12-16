@@ -1,0 +1,25 @@
+scene 2
+wait 4
+shot menu
+cursor 0.2 0.58
+wait 0.5
+shot hover
+key 36 0.1
+scene 3
+wait 8
+shot farm
+film wind 30 4
+wait 3
+look 600 0 1
+shot look
+down 13
+film walk 30 4
+wait 2
+up 13
+button 0 0.6
+film pull 40 2
+wait 3
+shot after
+wait 60
+shot late
+quit
