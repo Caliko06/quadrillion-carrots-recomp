@@ -34,6 +34,7 @@ int main(int argc,char **argv){
     setenv("W64_ROOT",join(self,"/data"),0);
     setenv("W64_NOALERT","1",0); setenv("W64_EAGER","1",0);
     setenv("SteamAppId","5152560",0); setenv("SteamGameId","5152560",0);
+    setenv("CARROTS_STEAM_OFFLINE","1",0);              // local Steam backend: no Steam app, account or network
     setenv("CARROTS_STEAM_READONLY","1",0);              // no achievements or stats are sent to the account
     // Present from CAMetalDisplayLink: 77 -> 59 ms from input to screen, no held frames (native/tools/glass.swift)
     setenv("UNITY_USE_METAL_DISPLAY_LINK","1",0);

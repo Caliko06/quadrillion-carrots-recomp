@@ -1,9 +1,9 @@
 #!/bin/bash
 # Run the Mac player on the MacBook Air (ssh air), in the background graphics session of its user: nothing shows on any screen.
 #   [LAB=build/lab/<name>] native/air.sh [--nosync] <label> [NAME=value ...]     result in build/testruns/air/<label>/
-# Needs Steam open on the Air (ssh air open -g -j /Applications/Steam.app).
+# No Steam needed: the Mac player uses its local Steam backend.
 # SCRIPT=<name> picks what is played (native/tools/scripts, drive.m draws off screen and takes the pictures).
-# SECONDS_LIMIT (60), MEMORY_LIMIT_MB (10000: the game is stopped above it). Sound muted, Steam read-only.
+# SECONDS_LIMIT (60), MEMORY_LIMIT_MB (10000: the game is stopped above it). Sound muted, Steam offline/read-only.
 set -eu
 cd "$(dirname "$0")/.."
 dest=RE-CARROTS${LAB:+/build/lab/$(basename "$LAB")}   # LAB=build/lab/<name>: that engineer's own copy, also on the Air

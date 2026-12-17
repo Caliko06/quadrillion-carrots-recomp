@@ -1,6 +1,6 @@
 # Unity ARM64 con el IL2CPP de Windows
 
-Desde la raíz, con Steam abierto, el paquete de Unity 6000.6.11f1 en `build/unity-mac`,
+Desde la raíz, el paquete de Unity 6000.6.11f1 en `build/unity-mac`,
 el resultado de `native/build.sh`, Python con `pefile` y el entorno UnityPy de
 `native/shaders/README.md` ya preparados. Ejecuta lo siguiente.
 
@@ -11,13 +11,13 @@ MAC_FARM=1 native/macplayer/run.sh
 
 La primera compilación enlaza dos veces. La primera biblioteca deja que el propio
 IL2CPP lea los metadatos y genere las firmas de llamadas mixtas. La segunda incluye
-esas firmas. Los módulos levantados son Steam, baselib, GameAssembly y el ejecutable
+esas firmas. Los módulos levantados son Steam (API local), baselib, GameAssembly y el ejecutable
 para la identidad del proceso. UnityPlayer y Metal corren en el reproductor de Mac.
 La tabla de módulos corresponde a la compilación de DAISY de este juego. El caché
 en `build/macplayer` depende de esa compilación y de los datos originales.
 
 La prueba usa una copia local de la partida, silencia la salida de audio, activa
-el modo de solo lectura de Steam y cierra su proceso al terminar. Sin `MAC_FARM`
+el backend local de Steam (sin cliente de Steam) y cierra su proceso al terminar. Sin `MAC_FARM`
 se puede probar manualmente durante `SECONDS_LIMIT` segundos (32 por defecto).
 Los índices de escena impresos al compilar corresponden a `loaded=` en
 `build/macplayer/player.log`. Las métricas usan el contador de Unity y el tiempo

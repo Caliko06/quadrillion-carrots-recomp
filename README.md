@@ -1,5 +1,15 @@
 # Quadrillion Carrots en Apple Silicon
 
+## Puerto nativo recomendado (sin Steam)
+
+```sh
+native/mac.sh --open   # abre "native/build/mac/Quadrillion Carrots.app" ya instalada (instala con native/mac.sh si falta)
+```
+
+No necesita Steam abierto, cuenta, internet ni modo offline: usa un backend local de Steam. La partida está en `native/build/mac/home`.
+
+## Versión con Wine (requiere Steam)
+
 Abre Steam para macOS con la cuenta propietaria del juego. Desde esta carpeta ejecuta `open "Quadrillion Carrots.app"`. Conserva la aplicación junto a `game/`, `steam/`, `armhost/` y `build/`.
 
 La aplicación usa el ejecutable original de Steam 5152560. Wine ARM64 y FEX traducen el código x86-64 durante la ejecución. DXMT presenta Direct3D 11 en Metal. El puente de Steam usa el cliente real de macOS. Hay además una versión nativa sin Wine (abajo).

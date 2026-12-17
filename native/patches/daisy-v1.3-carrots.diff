@@ -1500,10 +1500,144 @@ index d8821ce..7212140 100644
  NO(advapi32, RegConnectRegistryW, 0, 53)
  NO(advapi32, EventRegister, 0, 0) NO(advapi32, EventUnregister, 0, 0) NO(advapi32, EventWriteTransfer, 0, 0) NO(advapi32, EventSetInformation, 0, 0) NO(advapi32, RegisterEventSourceW, 5, 0) NO(advapi32, RegisterEventSourceA, 5, 0) 
 diff --git a/w64/steam64.m b/w64/steam64.m
-index d090d5f..4173a37 100644
+index d090d5f..444f54d 100644
 --- a/w64/steam64.m
 +++ b/w64/steam64.m
-@@ -55,7 +55,10 @@
+@@ -1,6 +1,7 @@
+ /* The Steam bridge for 64-bit games: steamclient64.dll answered by Steam for Mac (steamcore.h explains).
+    The build leaves this file out unless the game has steam_api64.dll. */
+ #include "w64.h"
++#define STEAM_LOCAL 1
+ #include "steamcore.h"
+ #include <wchar.h>
+ 
+@@ -11,6 +12,125 @@
+ #define STEAM_BRIDGE_64
+ #include "steam_gen.h"
+ 
++/* ---- Offline Steam backend (CARROTS_STEAM_OFFLINE=1) -------------------------------------------------------------
++   The game asks Steam for ownership, a user id and a few stats/achievements. None of that needs Steam for this
++   single-player build, so the SteamClient interfaces are served here in-process: the same Mac-shaped objects the
++   Steam client hands out, backed by fixed answers and no system calls. */
++typedef struct { void **vt; const char *ver; } mock_iface;
++static mock_iface mock_objs[512];
++static pthread_mutex_t mock_mu = PTHREAD_MUTEX_INITIALIZER;
++static uint64_t mock_zero(void) { return 0; }
++static int8_t mock_true(void *s) { (void)s; return 1; }
++static int8_t mock_false(void *s) { (void)s; return 0; }
++static void mock_noop(void *s) { (void)s; }
++static void mock_noop2(void *s, int32_t a) { (void)s; (void)a; }
++static int32_t mock_pipe(void *s) { (void)s; return 1; }
++static int32_t mock_connect(void *s, int32_t p) { (void)s; (void)p; return 1; }
++static int8_t mock_release_pipe(void *s, int32_t p) { (void)s; (void)p; return 1; }
++static void mock_release_user(void *s, int32_t p, int32_t u) { (void)s; (void)p; (void)u; }
++static uint32_t mock_zero32(void *s) { (void)s; return 0; }
++static mock_iface *mock_for(const char *ver);
++static void *mock_get4(void *s, int32_t u, int32_t p, const char *ver) { (void)s; (void)u; (void)p; return mock_for(ver); }
++static void *mock_get3(void *s, int32_t p, const char *ver) { (void)s; (void)p; return mock_for(ver); }
++static int8_t mock_unknown(void *s, const char *n, void *v, int32_t n2) { (void)s; (void)n; (void)v; (void)n2; return 0; }
++static CSteamID mock_csid(void *s) { (void)s; CSteamID id; uint64_t v = 76561198000000001ULL; memcpy(&id, &v, sizeof v); return id; }
++static int32_t mock_one32(void *s, int32_t a, int32_t b) { (void)s; (void)a; (void)b; return 1; }
++static int8_t mock_get_user_folder(void *s, char *buf, int32_t n) { (void)s; if (buf && n > 0) { snprintf(buf, (size_t)n, "C:\\daisy"); return 1; } return 0; }
++static uint8_t mock_battery(void *s) { (void)s; return 255; }
++static uint32_t mock_appid(void *s) { (void)s; return 5152560; }
++static uint32_t mock_servertime(void *s) { (void)s; return (uint32_t)time(0); }
++static const char *mock_lang(void *s) { (void)s; return "english"; }
++static const char *mock_country(void *s) { (void)s; return "US"; }
++static const char *mock_persona(void *s) { (void)s; return "Player"; }
++static uint32_t mock_personastate(void *s) { (void)s; return 1; }
++static int8_t mock_subscribed(void *s) { (void)s; return 1; }
++static int8_t mock_subscribed_app(void *s, uint32_t app) { (void)s; (void)app; return 1; }
++static int8_t mock_installed(void *s, uint32_t app) { (void)s; (void)app; return 1; }
++static const char *mock_empty(void *s) { (void)s; return ""; }
++static int32_t mock_buildid(void *s) { (void)s; return 1; }
++static int8_t mock_get_ach(void *s, const char *n, int8_t *out) { (void)s; (void)n; if (out) *out = 0; return 1; }
++static int8_t mock_get_ach_unlock(void *s, const char *n, int8_t *out, uint32_t *t) { (void)s; (void)n; if (out) *out = 0; if (t) *t = 0; return 1; }
++static int8_t mock_set_stat(void *s, const char *n, int32_t v) { (void)s; (void)n; (void)v; return 1; }
++static int8_t mock_get_stat(void *s, const char *n, int32_t *out) { (void)s; (void)n; if (out) *out = 0; return 1; }
++static int8_t mock_get_statf(void *s, const char *n, float *out) { (void)s; (void)n; if (out) *out = 0; return 1; }
++static int8_t mock_set_statf(void *s, const char *n, float v) { (void)s; (void)n; (void)v; return 1; }
++static int8_t mock_get_ach_pct(void *s, const char *n, float *out) { (void)s; (void)n; if (out) *out = 0; return 1; }
++static int8_t mock_file_read(void *s, const char *n, void *d, int32_t c) { (void)s; (void)n; (void)d; (void)c; return 0; }
++static int8_t mock_file_write(void *s, const char *n, const void *d, int32_t c) { (void)s; (void)n; (void)d; (void)c; return 1; }
++static int8_t mock_get_quota(void *s, uint64_t *a, uint64_t *b) { (void)s; if (a) *a = 0; if (b) *b = 0; return 1; }
++static int32_t mock_true32(void *s) { (void)s; return 1; }
++static int32_t mock_input_init(void *s, int8_t b) { (void)s; (void)b; return 1; }
++static void mock_input_frame(void *s, int8_t b) { (void)s; (void)b; }
++static int8_t mock_input_wait(void *s, int8_t b, uint32_t t) { (void)s; (void)b; (void)t; return 0; }
++static int8_t mock_is_broadcasting(void *s, int32_t *p) { (void)s; if (p) *p = 0; return 0; }
++static int8_t mock_ugc_dl_progress(void *s, uint64_t h, int32_t *a, int32_t *b) { (void)s; (void)h; if (a) *a = 0; if (b) *b = 0; return 0; }
++
++#define MSET(vt,n,slot,fn) do { if ((slot) < (n)) (vt)[slot] = (void *)(fn); } while (0)
++static void mock_fill(mock_iface *o, int vi, int n) {
++    void **vt = calloc((size_t)n, sizeof *vt); o->vt = vt;
++    for (int k = 0; k < n; k++) vt[k] = (void *)mock_zero;
++    const char *v = o->ver;
++    if (!strcmp(v, "SteamClient017") || !strcmp(v, "SteamClient023")) {
++        MSET(vt,n,0,mock_pipe); MSET(vt,n,1,mock_release_pipe); MSET(vt,n,2,mock_connect); MSET(vt,n,4,mock_release_user);
++        MSET(vt,n,19,mock_noop); MSET(vt,n,20,mock_zero32); MSET(vt,n,22,mock_false);
++        int s4[] = {5,6,8,10,11,12,13,14,15,16,17,18,23,24,25,26,27,28,29,30,31,32,33,34,35,36};
++        if (vi == 23) { int s017[] = {5,6,8,10,11,12,13,14,15,16,17,18,23,24,25,26,27,28,29,30,34,35,36};
++            for (size_t k=0;k<sizeof s017/sizeof *s017;k++) MSET(vt,n,s017[k],mock_get4); MSET(vt,n,9,mock_get3); }
++        else { for (size_t k=0;k<sizeof s4/sizeof *s4;k++) MSET(vt,n,s4[k],mock_get4); MSET(vt,n,9,mock_get3); MSET(vt,n,37,mock_noop); }
++    } else if (!strcmp(v, "SteamUser023")) {
++        MSET(vt,n,0,mock_true32); MSET(vt,n,1,mock_true); MSET(vt,n,2,mock_csid); MSET(vt,n,5,mock_noop); MSET(vt,n,6,mock_get_user_folder); MSET(vt,n,24,mock_one32);
++    } else if (!strcmp(v, "SteamUtils010")) {
++        MSET(vt,n,0,mock_zero32); MSET(vt,n,1,mock_zero32); MSET(vt,n,3,mock_servertime); MSET(vt,n,4,mock_country); MSET(vt,n,8,mock_battery);
++        MSET(vt,n,9,mock_appid); MSET(vt,n,14,mock_noop); MSET(vt,n,15,mock_zero32); MSET(vt,n,17,mock_false); MSET(vt,n,23,mock_lang);
++        MSET(vt,n,26,mock_false); MSET(vt,n,30,mock_false); MSET(vt,n,34,mock_false); MSET(vt,n,38,mock_false);
++    } else if (!strcmp(v, "SteamFriends018")) {
++        MSET(vt,n,0,mock_persona); MSET(vt,n,1,mock_personastate); MSET(vt,n,27,mock_noop2); MSET(vt,n,28,mock_noop2); MSET(vt,n,29,mock_noop2); MSET(vt,n,30,mock_noop2);
++        MSET(vt,n,41,mock_true); MSET(vt,n,42,mock_noop);
++    } else if (!strcmp(v, "STEAMAPPS_INTERFACE_VERSION008")) {
++        MSET(vt,n,0,mock_subscribed); MSET(vt,n,4,mock_lang); MSET(vt,n,5,mock_lang); MSET(vt,n,6,mock_subscribed_app); MSET(vt,n,7,mock_false);
++        MSET(vt,n,10,mock_zero32); MSET(vt,n,19,mock_installed); MSET(vt,n,20,mock_csid); MSET(vt,n,21,mock_empty); MSET(vt,n,23,mock_buildid);
++        MSET(vt,n,27,mock_false); MSET(vt,n,28,mock_false);
++    } else if (!strcmp(v, "STEAMUSERSTATS_INTERFACE_VERSION013")) {
++        MSET(vt,n,0,mock_get_statf); MSET(vt,n,1,mock_get_stat); MSET(vt,n,2,mock_set_statf); MSET(vt,n,3,mock_set_stat); MSET(vt,n,4,mock_set_statf);
++        MSET(vt,n,5,mock_get_ach); MSET(vt,n,6,mock_true); MSET(vt,n,7,mock_true); MSET(vt,n,8,mock_get_ach_unlock); MSET(vt,n,9,mock_true);
++        MSET(vt,n,12,mock_true); MSET(vt,n,13,mock_zero32); MSET(vt,n,14,mock_empty); MSET(vt,n,20,mock_true); MSET(vt,n,36,mock_get_ach_pct);
++    } else if (!strcmp(v, "STEAMREMOTESTORAGE_INTERFACE_VERSION016")) {
++        MSET(vt,n,0,mock_file_write); MSET(vt,n,1,mock_file_read); MSET(vt,n,6,mock_true); MSET(vt,n,13,mock_false); MSET(vt,n,14,mock_false);
++        MSET(vt,n,15,mock_zero32); MSET(vt,n,18,mock_zero32); MSET(vt,n,20,mock_get_quota); MSET(vt,n,21,mock_false); MSET(vt,n,22,mock_false);
++        MSET(vt,n,57,mock_true); MSET(vt,n,58,mock_true);
++    } else if (!strcmp(v, "SteamInput006")) {
++        MSET(vt,n,0,mock_input_init); MSET(vt,n,1,mock_true); MSET(vt,n,3,mock_input_frame); MSET(vt,n,4,mock_input_wait); MSET(vt,n,5,mock_false);
++        MSET(vt,n,6,mock_zero32); MSET(vt,n,7,mock_noop); MSET(vt,n,8,mock_noop2);
++    } else if (!strcmp(v, "SteamController008")) {
++        MSET(vt,n,0,mock_true); MSET(vt,n,1,mock_true); MSET(vt,n,2,mock_noop); MSET(vt,n,3,mock_zero32);
++    } else if (!strcmp(v, "STEAMUGC_INTERFACE_VERSION021")) {
++        MSET(vt,n,74,mock_zero32);
++    } else if (!strcmp(v, "STEAMSCREENSHOTS_INTERFACE_VERSION003")) {
++        MSET(vt,n,7,mock_false);
++    } else if (!strcmp(v, "STEAMVIDEO_INTERFACE_V007")) {
++        MSET(vt,n,1,mock_is_broadcasting);
++    }
++}
++static mock_iface *mock_for(const char *ver) {
++    if (!ver) return 0;
++    pthread_mutex_lock(&mock_mu);
++    for (int i = 0; i < (int)(sizeof st_tables / sizeof *st_tables); i++) if (!strcmp(st_tables[i].ver, ver)) {
++        mock_iface *o = &mock_objs[i];
++        if (!o->vt) { o->ver = st_tables[i].ver; mock_fill(o, i, st_tables[i].n); }
++        pthread_mutex_unlock(&mock_mu); return o;
++    }
++    pthread_mutex_unlock(&mock_mu); return 0;
++}
++static void *mock_create(const char *ver, int *err) {
++    mock_iface *o = mock_for(ver);
++    if (!o) { if (err) *err = 1; fprintf(stderr, "steam: offline backend has no interface %s\n", ver ? ver : "?"); return 0; }
++    return o;
++}
++static void st_local_setup(void) {
++    st_mac.create = mock_create;
++    fprintf(stderr, "steam: offline backend (no Steam client)\n");
++}
++
+ static st_obj *st_cache[1024]; static int st_ncache;
+ static void *st_wrap(const char *ver, void *u) {
+     if (!u || !ver) return 0;
+@@ -55,7 +175,10 @@
      free(ub); return r;
  }
  W64(steamclient64, Steam_ReleaseThreadLocalMemory, void, int32_t b) { if (st_mac.release_tls) st_mac.release_tls(b); }
@@ -1515,6 +1649,29 @@ index d090d5f..4173a37 100644
  W64(steamclient64, Steam_NotifyMissingInterface, void, int32_t pipe, const char *v) { fprintf(stderr, "steam: the game asked for missing interface %s\n", v ? v : "?"); if (st_mac.missing) st_mac.missing(pipe, v); }
  W64(steamclient64, Breakpad_SteamMiniDumpInit, void, uint32_t a, const char *b, const char *c) {}
  W64(steamclient64, Breakpad_SteamSetAppID, void, uint32_t a) {}
+diff --git a/w64/steamcore.h b/w64/steamcore.h
+index 17b61fd..63f9818 100644
+--- a/w64/steamcore.h
++++ b/w64/steamcore.h
+@@ -76,11 +76,18 @@ static int st_pipe_ok(void) {
+     int32_t p = mk(c); if (p) rel(c, p);
+     return p != 0;
+ }
++#ifdef STEAM_LOCAL
++static void st_local_setup(void);
++#endif
+ static void st_load(void) {
+     pthread_mutex_lock(&st_mu);
+     if (st_mac.tried) { pthread_mutex_unlock(&st_mu); return; }
+     st_mac.tried = 1;
+     st_appid();
++#ifdef STEAM_LOCAL
++    /* Offline, self-contained Steam backend: no Steam app, no sign-in, no network. */
++    { const char *o = getenv("CARROTS_STEAM_OFFLINE"); if (o && strcmp(o, "0")) { st_local_setup(); pthread_mutex_unlock(&st_mu); return; } }
++#endif
+     char path[1200]; const char *e = getenv("DAISY_STEAMCLIENT");
+     if (e) snprintf(path, sizeof path, "%s", e);
+     else snprintf(path, sizeof path, "%s/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamclient.dylib", getenv("HOME") ? getenv("HOME") : "");
 diff --git a/w64/sys.m b/w64/sys.m
 index 73be0f1..46c1e1a 100644
 --- a/w64/sys.m

@@ -3,13 +3,13 @@ set -eu
 # The owner works on the Mac mini: tests never open the game there. They run on the Air (native/air.sh).
 if [ "$(sysctl -n hw.model)" = Mac16,10 ] && [ -z "${OWNER_ASKED:-}" ]; then echo "no se prueba en la Mini; usa native/air.sh" >&2; exit 9; fi
 cd "$(dirname "$0")/../../build/macplayer"
-# one game at a time on this machine (GPU, Steam): wait for the turn
+# one game at a time on this machine (GPU): wait for the turn
 lock=../testruns/.lock
 mkdir -p ../testruns
 busy(){ pgrep -x UnityPlayer >/dev/null || pgrep -f '^[^ ]*/Carrots\.app/Contents/MacOS/Carrots|^[^ ]*Quadrillion_Carrots\.exe' >/dev/null; }
 until ! busy && mkdir "$lock" 2>/dev/null; do sleep 2; done
 echo "macplayer pid=$$" > "$lock/owner"
-# kill -9 during SteamAPI_Init can wedge the Steam client (no game starts until Steam restarts): TERM first, then wait
+# stop cleanly: TERM first, then wait
 stop(){ kill "$1" 2>/dev/null || return 0; for _ in 1 2 3 4 5; do kill -0 "$1" 2>/dev/null || return 0; sleep 1; done; kill -9 "$1" 2>/dev/null || true; }
 cleanup(){
     if [ -n "${pid:-}" ]; then stop "$pid"; fi
