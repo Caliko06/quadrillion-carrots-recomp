@@ -11,10 +11,10 @@
 #include <mach-o/dyld.h>
 #include <stdatomic.h>
 enum {BOX_FRAMES=1<<18,BOX_EVENTS=1<<16};
-typedef struct {double start,target,shown; float main_ms,gpu_ms,gpu_end; uint32_t n,flags; int16_t dx,dy; uint32_t pad[4];} BoxFrame;   // 64 bytes; gpu_end: ms after start; flags 1: not presented
+typedef struct {double start,target,shown; float main_ms,gpu_ms,gpu_end; uint32_t n,flags; int16_t dx,dy; float main_cpu; uint32_t pad[3];} BoxFrame;   // 64 bytes; gpu_end: ms after start; flags 1: not presented; main_cpu: ms the main thread ran (main_ms less its waits)
 typedef struct {double t; uint32_t n; uint16_t kind,count; union {char text[48]; uint64_t at[6]; float f[12]; int32_t i[12];};} BoxEvent;   // 64 bytes
 typedef struct {char magic[8]; uint32_t version,pid; double wall,uptime,period; _Atomic uint32_t frames,events; uint32_t clean,pad; double beat; uint64_t unity,game;} BoxHeader;
-enum {BOX_KEY=1,BOX_BUTTON,BOX_WHEEL,BOX_FOCUS,BOX_ENGINE,BOX_STALL,BOX_STACK,BOX_FLICKER,BOX_SAVE,BOX_MEMORY,BOX_TEXT};
+enum {BOX_KEY=1,BOX_BUTTON,BOX_WHEEL,BOX_FOCUS,BOX_ENGINE,BOX_STALL,BOX_STACK,BOX_FLICKER,BOX_SAVE,BOX_MEMORY,BOX_TEXT,BOX_GPU,BOX_CB};
 static struct {BoxHeader *h; BoxFrame *f; BoxEvent *e; _Atomic double begun; _Atomic uint32_t now; _Atomic int busy,focus; double mx,my; thread_t main;} box;
 _Static_assert(sizeof(BoxFrame)==64 && sizeof(BoxEvent)==64,"session.py reads this");
 static BoxEvent *box_event(int kind){
@@ -29,8 +29,10 @@ __attribute__((visibility("default"))) void box_engine(const char *name,float va
     BoxEvent *e=box_event(BOX_ENGINE); strlcpy(e->text,name,44); e->f[11]=value; e->count=1; last=e;
 }
 static BoxFrame *box_frame(int n){ return box.h?&box.f[n%BOX_FRAMES]:NULL; }
+static uint64_t box_cpu_ns(void){ return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID); }
+static uint64_t box_cpu0;
 static void box_begin(int n,double start,double target,double period){
-    BoxFrame *f=box_frame(n); if(!f) return; memset(f,0,sizeof *f);
+    BoxFrame *f=box_frame(n); if(!f) return; memset(f,0,sizeof *f); box_cpu0=box_cpu_ns();
     f->n=n; f->start=start; f->target=target; f->dx=box.mx; f->dy=box.my; box.mx=box.my=0;
     box.h->period=period; box.h->beat=start; box.h->frames=n; box.now=n; box.begun=start; box.busy=1;
     static double second; static struct timespec saved; static NSString *world;
@@ -40,14 +42,24 @@ static void box_begin(int n,double start,double target,double period){
             if(saved.tv_sec){ BoxEvent *e=box_event(BOX_SAVE); e->i[0]=(int)s.st_size; } saved=s.st_mtimespec; }
         if(n%600<60){ task_vm_info_data_t v; mach_msg_type_number_t c=TASK_VM_INFO_COUNT; if(!task_info(mach_task_self(),TASK_VM_INFO,(task_info_t)&v,&c)){ BoxEvent *e=box_event(BOX_MEMORY); e->f[0]=v.phys_footprint/1e6; } } }
 }
-static void box_end(int n){ BoxFrame *f=box_frame(n); if(f) f->main_ms=(CACurrentMediaTime()-f->start)*1e3; box.busy=0; }
+static void box_end(int n){ BoxFrame *f=box_frame(n); if(f){ f->main_ms=(CACurrentMediaTime()-f->start)*1e3; f->main_cpu=(box_cpu_ns()-box_cpu0)/1e6; } box.busy=0; }
 static void box_gpu(int n,double a,double b){ BoxFrame *f=box_frame(n); if(f&&f->n==(uint32_t)n){ f->gpu_ms=(b-a)*1e3; f->gpu_end=(b-f->start)*1e3; } }
 static void box_shown(int n,double t){ BoxFrame *f=box_frame(n); if(f&&f->n==(uint32_t)n) f->shown=t; }
 static void box_skipped(int n){ BoxFrame *f=box_frame(n); if(f) f->flags|=1; }
 // A frame that takes more than 30 ms on the main thread: where is it? One stack every 8 ms while it lasts, read from outside the thread.
+// How busy the GPU really is, once a second, as the driver counts it (the whole GPU: other apps and the compositor too).
+// A command buffer's GPUStart..GPUEnd is no measure of work: it spans waits and overlaps the next frame's buffers.
+#include <IOKit/IOKitLib.h>
+static void box_gpu_load(void){
+    static io_service_t g; if(!g) g=IOServiceGetMatchingService(kIOMainPortDefault,IOServiceMatching("IOAccelerator")); if(!g) return;
+    CFDictionaryRef d=IORegistryEntryCreateCFProperty(g,CFSTR("PerformanceStatistics"),kCFAllocatorDefault,0); if(!d) return;
+    BoxEvent *e=box_event(BOX_GPU); const CFStringRef k[3]={CFSTR("Device Utilization %"),CFSTR("Renderer Utilization %"),CFSTR("Tiler Utilization %")};
+    for(int i=0;i<3;i++){ CFNumberRef v=CFDictionaryGetValue(d,k[i]); int x=-1; if(v) CFNumberGetValue(v,kCFNumberIntType,&x); e->f[i]=x; }
+    CFRelease(d);
+}
 static void *box_watch(void *x){
-    pthread_setname_np("session recorder"); uint32_t told=0; mach_port_t me=mach_task_self();
-    for(;;){ usleep(4000); if(!box.busy) continue; double late=CACurrentMediaTime()-box.begun; uint32_t n=box.now; if(late<.03) continue;
+    pthread_setname_np("session recorder"); uint32_t told=0; mach_port_t me=mach_task_self(); double load=0;
+    for(;;){ usleep(4000); double now=CACurrentMediaTime(); if(now-load>=1){ load=now; box_gpu_load(); } if(!box.busy) continue; double late=CACurrentMediaTime()-box.begun; uint32_t n=box.now; if(late<.03) continue;
         if(told!=n){ told=n; BoxEvent *e=box_event(BOX_STALL); e->f[0]=late*1e3; }
         arm_thread_state64_t s; mach_msg_type_number_t c=ARM_THREAD_STATE64_COUNT; uint64_t at[6]={0};
         if(thread_suspend(box.main)) continue;
@@ -103,4 +115,17 @@ static void box_install(void){
     [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillTerminateNotification object:nil queue:nil usingBlock:^(NSNotification *z){ box.h->clean=1; }];
     atexit_b(^{ box.h->clean=1; });
     pthread_t t; pthread_create(&t,NULL,box_watch,NULL);
+}
+// Unity's quit ends in _exit, past atexit: the session still ended cleanly.
+static void box_exit(int c){ if(box.h) box.h->clean=1; _exit(c); }
+__attribute__((used,section("__DATA,__interpose"))) static const struct {void *replacement,*original;} box_exit_interpose={box_exit,_exit};
+// MAC_CBTRACE=1 (lab): every command buffer's commit, GPU start and GPU end. Where no buffer is on the GPU, the GPU is idle;
+// a buffer committed after that idle began means the CPU was late, one committed before means it waited on something else.
+static void box_cbtrace(id<MTLCommandBuffer> sample){
+    if(!getenv("MAC_CBTRACE")) return;
+    Class c=object_getClass(sample); SEL s=@selector(commit); Method m=class_getInstanceMethod(c,s); static IMP commit; commit=method_getImplementation(m);
+    class_replaceMethod(c,s,imp_implementationWithBlock(^(id<MTLCommandBuffer> b){
+        double t=CACurrentMediaTime(); uint32_t n=box.now; NSUInteger q=(NSUInteger)b.commandQueue;
+        [b addCompletedHandler:^(id<MTLCommandBuffer> z){ BoxEvent *e=box_event(BOX_CB); e->n=n; double *d=(double *)e->f; d[0]=t; d[1]=z.GPUStartTime; d[2]=z.GPUEndTime; d[3]=(double)(q&0xffffff); }];
+        ((void(*)(id,SEL))commit)(b,s); }),method_getTypeEncoding(m));
 }

@@ -78,8 +78,9 @@ static int launch(int argc,const char **argv){
         if(!getenv("MAC_NOSHADERCACHE")) shaders_install(gpu,[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"Shaders"]);
         id<MTLCommandBuffer> sample=[[gpu newCommandQueue] commandBuffer];
         if(!getenv("MAC_NOMETALOPT")) metalopt_install(gpu);
+        box_cbtrace(sample);
         glass_install(sample);   // before pacing: pacing wraps its present
-        pacing_install(sample);
+        pacing_install(sample,glass.link_hooked);
         if(getenv("MAC_PSO")) log_pipelines();
         [app run];
     }

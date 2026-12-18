@@ -54,8 +54,10 @@ static void pace_present(id<MTLCommandBuffer> b,id<CAMetalDrawable> d,void (^sho
     }
     show();
 }
-static void pacing_install(id<MTLCommandBuffer> sample){
-    pace_off=getenv("MAC_NOPACE")!=NULL;
+// Under glass (glass.h) the queue described above no longer exists: a frame dropped here is a finished picture never shown,
+// the previous one stays a refresh longer (871 times in a 38-minute session on the M4). Then this only measures.
+static void pacing_install(id<MTLCommandBuffer> sample,BOOL glass_on){
+    pace_off=glass_on||getenv("MAC_NOPACE")!=NULL;
     Class v=NSClassFromString(@"PlayerWindowView"); SEL n=@selector(metalDisplayLink:needsUpdate:); Method m=class_getInstanceMethod(v,n);
     if(!m) return;
     static IMP update,present; update=method_getImplementation(m);

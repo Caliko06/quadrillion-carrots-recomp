@@ -11,8 +11,8 @@ def load(path):
     _,version,pid,wall,up,period,nf,ne,clean,_,beat,unity,game=struct.unpack_from('<8sIIdddIIIIdQQ',m)
     frames=[]; events=[]
     for n in range(max(1,nf-FRAMES+1),nf+1):
-        f=struct.unpack_from('<dddfffIIhh',m,16384+n%FRAMES*64)
-        if f[6]==n: frames.append(dict(zip(('start','target','shown','main','gpu','gpu_end','n','flags','dx','dy'),f)))
+        f=struct.unpack_from('<dddfffIIhhf',m,16384+n%FRAMES*64)
+        if f[6]==n: frames.append(dict(zip(('start','target','shown','main','gpu','gpu_end','n','flags','dx','dy','main_cpu'),f)))
     for k in range(max(0,ne-EVENTS),ne):
         o=16384+FRAMES*64+k%EVENTS*64; t,n,kind,count=struct.unpack_from('<dIHH',m,o); b=m[o+16:o+64]; events.append((t,n,kind,count,b))
     events.sort(key=lambda e:e[0])
@@ -21,7 +21,7 @@ def describe(kind,count,b):
     f=struct.unpack('<12f',b); i=struct.unpack('<12i',b); x=f' x{count}' if count>1 else ''
     return {1:lambda:f'key {KEYS.get(i[0],i[0])} {"down" if i[1] else "up"}',2:lambda:f'mouse {i[0]} {"down" if i[1] else "up"} at {f[2]:.2f},{f[3]:.2f}',3:lambda:f'wheel {f[0]:+.1f}',
         4:lambda:'window in front' if i[0] else 'window left the front',5:lambda:f'{b[:44].split(bytes(1))[0].decode(errors="replace")} {f[11]:g}{x}'.replace('_Injected',''),6:lambda:f'stall, {f[0]:.0f} ms and still going',
-        8:lambda:f'flicker: {count} of 2304 spots, {f[0]*100:.0f} % at {f[1]:.2f},{f[2]:.2f}',9:lambda:f'game saved, {i[0]} bytes',10:lambda:f'memory {f[0]:.0f} MB'}.get(kind,lambda:'')()
+        8:lambda:f'flicker: {count} of 2304 spots, {f[0]*100:.0f} % at {f[1]:.2f},{f[2]:.2f}',9:lambda:f'game saved, {i[0]} bytes',10:lambda:f'memory {f[0]:.0f} MB',12:lambda:f'GPU busy {f[0]:.0f} % (renderer {f[1]:.0f}, tiler {f[2]:.0f})'}.get(kind,lambda:'')()
 def symbols(s,tops):
     """addresses of the stalls -> function names; the player must still be the same build"""
     lib=next((p for p in (ROOT/'native/build/mac/Quadrillion Carrots.app',ROOT/'build/macplayer/UnityPlayer.app') if p.exists()),None)
@@ -44,6 +44,7 @@ def report(path):
         if not away(a['start']) and not away(b['start']): gaps.append((d,a,b))
     ds=sorted(g[0] for g in gaps) or [P]; R['frames']=len(F); R['fps']=round(len(ds)/sum(ds),1); R['ms_p50_p99_max']=[round(ds[int(len(ds)*q)]*1e3,1) for q in (.5,.99)]+[round(ds[-1]*1e3,1)]
     R['gpu_ms_p50_p99']=[round(sorted(f['gpu'] for f in F)[int(len(F)*q)],1) for q in (.5,.99)]; R['main_ms_p50_p99']=[round(sorted(f['main'] for f in F)[int(len(F)*q)],1) for q in (.5,.99)]
+    if any(f['main_cpu'] for f in F): R['main_cpu_ms_p50_p99']=[round(sorted(f['main_cpu'] for f in F)[int(len(F)*q)],1) for q in (.5,.99)]   # the rest of main is waiting (render thread, GPU)
     lat=sorted((f['shown']-f['start'])*1e3 for f in F if f['shown']); R['start_to_glass_ms_p50']=round(lat[len(lat)//2],1) if lat else None
     R['skipped_by_pacing']=sum(f['flags']&1 for f in F)
     stacks=collections.defaultdict(list)
@@ -72,6 +73,14 @@ def report(path):
     for e in E:
         if e[2]==5 and e[4].startswith(b'!'): wrong[describe(*e[2:]).split(' 0')[0]]+=max(1,e[3])
     R['false_that_arrived_as_garbage']=dict(wrong.most_common(20)); fl=[e for e in E if e[2]==8]; R['flicker_seconds']=len(fl); R['flicker']=[[round(e[0]-s['up'],1),describe(*e[2:])] for e in sorted(fl,key=lambda e:-e[3])[:6]]
+    gload=[(e[0],struct.unpack_from('<f',e[4])[0]) for e in E if e[2]==12 and not away(e[0])]
+    if gload:   # the GPU's own count, per second of play: is a slow stretch the GPU's doing?
+        st=[f['start'] for f in F]; per=[]
+        for t,u in gload:
+            a=bisect.bisect(st,t-1); b=bisect.bisect(st,t); per.append((b-a,u))
+        for name,lo,hi in (('at 58+ fps',58,999),('at 50-57 fps',50,58),('under 50 fps',0,50)):
+            u=sorted(x for n,x in per if lo<=n<hi)
+            if u: R['gpu_busy_pct_'+name.replace(' ','_')]=dict(seconds=len(u),p50=u[len(u)//2],p90=u[int(len(u)*.9)])
     R['saves']=[round(e[0]-s['up'],1) for e in E if e[2]==9]; mem=[struct.unpack_from('<f',e[4])[0] for e in E if e[2]==10]; R['memory_mb_first_max_last']=[round(x) for x in (mem[0],max(mem),mem[-1])] if mem else []
     log=pathlib.Path(path).parent/'Player.log'
     if log.exists(): R['log_errors']=[f'{n} x {k[:160]}' for k,n in collections.Counter(l.strip() for l in log.read_text(errors='replace').splitlines() if 'Exception' in l or 'no code at' in l).most_common(8)]
