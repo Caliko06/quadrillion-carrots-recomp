@@ -52,6 +52,7 @@ static void log_pipelines(void){
 #include "metalopt.h"
 #include "input.h"
 #include "pacing.h"
+#include "vquery.h"
 
 // The player variation has no MainMenu.nib. Bind Unity's own application and delegate, and give it a minimal menu
 // (without one, Cmd-Q does nothing).
