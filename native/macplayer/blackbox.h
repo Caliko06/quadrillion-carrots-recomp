@@ -51,6 +51,26 @@ static void box_skipped(int n){ BoxFrame *f=box_frame(n); if(f) f->flags|=1; }
 // A command buffer's GPUStart..GPUEnd is no measure of work: it spans waits and overlaps the next frame's buffers.
 #include <IOKit/IOKitLib.h>
 #include <libproc.h>
+// The whole chip's energy by domain, as macOS's Energy Model counts it (IOReport, no privileges): f[7..9] GPU, CPU, DRAM watts.
+typedef struct IOReportSubscriptionRef *IOReportSubscriptionRef;
+extern CFDictionaryRef IOReportCopyChannelsInGroup(CFStringRef,CFStringRef,uint64_t,uint64_t,uint64_t);
+extern IOReportSubscriptionRef IOReportCreateSubscription(void *,CFMutableDictionaryRef,CFMutableDictionaryRef *,uint64_t,CFTypeRef);
+extern CFDictionaryRef IOReportCreateSamples(IOReportSubscriptionRef,CFMutableDictionaryRef,CFTypeRef);
+extern CFDictionaryRef IOReportCreateSamplesDelta(CFDictionaryRef,CFDictionaryRef,CFTypeRef);
+extern CFStringRef IOReportChannelGetChannelName(CFDictionaryRef);
+extern int64_t IOReportSimpleGetIntegerValue(CFDictionaryRef,int32_t);
+static void box_soc_power(float *w,double dt){
+    static IOReportSubscriptionRef s; static CFMutableDictionaryRef sub; static CFDictionaryRef last;
+    if(!s){ CFDictionaryRef ch=IOReportCopyChannelsInGroup(CFSTR("Energy Model"),NULL,0,0,0); if(!ch) return;
+        CFMutableDictionaryRef m=CFDictionaryCreateMutableCopy(NULL,0,ch); CFRelease(ch); s=IOReportCreateSubscription(NULL,m,&sub,0,NULL); if(!s) return; }
+    CFDictionaryRef now=IOReportCreateSamples(s,sub,NULL); if(!now) return;
+    if(last && dt>0){ CFDictionaryRef d=IOReportCreateSamplesDelta(last,now,NULL); CFArrayRef a=d?CFDictionaryGetValue(d,CFSTR("IOReportChannels")):NULL;
+        for(CFIndex i=0;a&&i<CFArrayGetCount(a);i++){ CFDictionaryRef e=CFArrayGetValueAtIndex(a,i); CFStringRef n=IOReportChannelGetChannelName(e); if(!n) continue;
+            double v=(double)IOReportSimpleGetIntegerValue(e,0);
+            if(CFEqual(n,CFSTR("GPU Energy"))) w[0]=v/1e9/dt; else if(CFEqual(n,CFSTR("CPU Energy"))) w[1]=v/1e3/dt; else if(CFEqual(n,CFSTR("DRAM"))) w[2]=v/1e3/dt; }
+        if(d) CFRelease(d); }
+    if(last) CFRelease(last); last=now;
+}
 static void box_gpu_load(void){
     static io_service_t g; if(!g) g=IOServiceGetMatchingService(kIOMainPortDefault,IOServiceMatching("IOAccelerator")); if(!g) return;
     CFDictionaryRef d=IORegistryEntryCreateCFProperty(g,CFSTR("PerformanceStatistics"),kCFAllocatorDefault,0); if(!d) return;
@@ -63,7 +83,7 @@ static void box_gpu_load(void){
     struct rusage_info_v6 r; task_power_info_v2_data_t w; mach_msg_type_number_t n=TASK_POWER_INFO_V2_COUNT;
     if(proc_pid_rusage(getpid(),RUSAGE_INFO_V6,(rusage_info_t *)&r)||task_info(mach_task_self(),TASK_POWER_INFO_V2,(task_info_t)&w,&n)) return;
     uint64_t c=r.ri_energy_nj,p=r.ri_penergy_nj,en=w.task_energy,gu=w.gpu_energy.task_gpu_utilisation;
-    if(t0>0 && t>t0){ double s=t-t0; e->f[3]=(c-c0)/1e9/s; e->f[4]=(p-p0)/1e9/s; e->f[5]=(en-e0)/1e9/s; e->f[6]=(gu-g0)/1e6/s; }
+    if(t0>0 && t>t0){ double s=t-t0; e->f[3]=(c-c0)/1e9/s; e->f[4]=(p-p0)/1e9/s; e->f[5]=(en-e0)/1e9/s; e->f[6]=(gu-g0)/1e6/s; box_soc_power(e->f+7,s); } else box_soc_power(e->f+7,0);
     t0=t; c0=c; p0=p; e0=en; g0=gu;
 }
 static void *box_watch(void *x){

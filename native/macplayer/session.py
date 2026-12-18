@@ -76,6 +76,8 @@ def report(path):
     gload=[(e[0],struct.unpack_from('<f',e[4])[0]) for e in E if e[2]==12 and not away(e[0])]
     pw=[struct.unpack_from('<7f',e[4]) for e in E if e[2]==12 and not away(e[0])]; pw=[x for x in pw if x[3]>0][len(pw)//5:]   # after loading
     if pw: R['power_W_cpu_pcores_task_gpu_ms_per_s']=[round(sum(x[i] for x in pw)/len(pw),2) for i in (3,4,5,6)]
+    chip=[struct.unpack_from('<10f',e[4]) for e in E if e[2]==12 and not away(e[0])]; chip=[x for x in chip if x[7]>0][len(chip)//5:]
+    if chip: R['chip_W_gpu_cpu_dram']=[round(sum(x[i] for x in chip)/len(chip),2) for i in (7,8,9)]   # the whole chip: other apps count too
     if gload:   # the GPU's own count, per second of play: is a slow stretch the GPU's doing?
         st=[f['start'] for f in F]; per=[]
         for t,u in gload:
