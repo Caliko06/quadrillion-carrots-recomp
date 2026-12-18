@@ -20,6 +20,8 @@ static struct {
     _Atomic int hits,misses,pipe_hits,pipe_misses;
 } shaders;
 
+// Any shader or pipeline that takes more than 20 ms to make is logged: a hitch in play that the caches did not cover.
+static void shaders_slow(const char *what,double t0,const char *how){ double ms=(CACurrentMediaTime()-t0)*1e3; if(ms>20) fprintf(stderr,"macplayer: %s took %.0f ms at %.2f (%s)\n",what,ms,t0,how); }
 static void shaders_index(void){
     unsigned n=0; for(size_t o=0;o+sizeof(ShaderRecord)<=shaders.size;){const ShaderRecord *r=(void *)(shaders.map+o); n++; o+=sizeof *r+(r->size+15&~15ull);}
     shaders.mask=63; while(shaders.mask<n*2) shaders.mask=shaders.mask*2+1;
@@ -94,8 +96,8 @@ static void shaders_install(id<MTLDevice> dev,NSString *dir){
             id lib=[d newLibraryWithData:data error:NULL]; dispatch_release(data);
             if(lib){ shaders.hits++; return lib; }
         }
-        shaders.misses++;
-        id lib=((id(*)(id,SEL,id,id,NSError **))ls)(d,s,src,o,err);
+        shaders.misses++; double t0=CACurrentMediaTime();
+        id lib=((id(*)(id,SEL,id,id,NSError **))ls)(d,s,src,o,err); shaders_slow("shader library",t0,"not in libraries.bin");
         if(lib && shaders.record && !r) shaders_save_library(k,lib);
         return lib;
     }),method_getTypeEncoding(m));
@@ -108,14 +110,16 @@ static void shaders_install(id<MTLDevice> dev,NSString *dir){
             shaders.pipe_misses++; MTLRenderPipelineDescriptor *y=[x copy]; y.binaryArchives=nil;
             dispatch_async(shaders.queue,^{ NSError *q=nil; if([shaders.fresh addRenderPipelineFunctionsWithDescriptor:y error:&q]) shaders.dirty=YES; else NSLog(@"shaders: %@",q); [y release]; });
         }
-        return ((id(*)(id,SEL,id,NSError **))rp)(d,p,x,err);
+        double t0=CACurrentMediaTime(); id r=((id(*)(id,SEL,id,NSError **))rp)(d,p,x,err); shaders_slow("render pipeline",t0,x.label.UTF8String?:"");
+        return r;
     }),method_getTypeEncoding(pm));
     SEL q=@selector(newComputePipelineStateWithDescriptor:options:reflection:error:); Method qm=class_getInstanceMethod(c,q); cp=method_getImplementation(qm);
     class_replaceMethod(c,q,imp_implementationWithBlock(^id(id d,MTLComputePipelineDescriptor *x,NSUInteger o,void *r,NSError **err){
         if(shaders.archives) x.binaryArchives=shaders.archives;
         if(shaders.record && !(o&MTLPipelineOptionFailOnBinaryArchiveMiss)){ MTLComputePipelineDescriptor *y=[x copy]; y.binaryArchives=nil;
             dispatch_async(shaders.queue,^{ NSError *z=nil; if([shaders.fresh addComputePipelineFunctionsWithDescriptor:y error:&z]) shaders.dirty=YES; else NSLog(@"shaders: %@",z); [y release]; }); }
-        return ((id(*)(id,SEL,id,NSUInteger,void *,NSError **))cp)(d,q,x,o,r,err);
+        double t0=CACurrentMediaTime(); id k=((id(*)(id,SEL,id,NSUInteger,void *,NSError **))cp)(d,q,x,o,r,err); shaders_slow("compute pipeline",t0,x.label.UTF8String?:"");
+        return k;
     }),method_getTypeEncoding(qm));
     static dispatch_once_t once; dispatch_once(&once,^{ atexit_b(^{ fprintf(stderr,"macplayer: shaders ready %d, compiled %d; pipelines found %d, made %d\n",shaders.hits,shaders.misses,shaders.pipe_hits,shaders.pipe_misses); }); });
 }
