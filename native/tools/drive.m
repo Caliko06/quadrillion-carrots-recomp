@@ -156,6 +156,15 @@ static void play(NSArray *lines){
                 int x=[a[2] intValue]; if(m) J("runtime_invoke")(m,rp,(P[]){&x},&ex); fprintf(stderr,"drive: rpint %s(%d)%s\n",[a[1] UTF8String],x,!m?" not found":ex?" threw":"");
                 #undef J
             }); }
+        else if([c isEqual:@"rpfloat"]&&a.count>2){ void *lib=NULL; for(uint32_t i=0;i<_dyld_image_count();i++) if(strstr(_dyld_get_image_name(i),"GameAssembly.dylib")) lib=dlopen(_dyld_get_image_name(i),RTLD_NOLOAD|RTLD_NOW);   // rpfloat <method> <float>: on the active render pipeline asset
+            if(lib) main_do(^{ typedef void *P;
+                #define J(n) ((P(*)())dlsym(lib,"il2cpp_" n))
+                size_t n; P *as=J("domain_get_assemblies")(J("domain_get")(),&n),k=0; for(size_t i=0;i<n&&!k;i++) k=J("class_from_name")(J("assembly_get_image")(as[i]),"UnityEngine.Rendering","GraphicsSettings");
+                P ex=0,rp=k?J("runtime_invoke")(J("class_get_method_from_name")(k,"get_currentRenderPipeline",0),0,0,&ex):0; if(!rp){ fprintf(stderr,"drive: rpfloat: no pipeline asset\n"); return; }
+                P m=0; for(P c=J("object_get_class")(rp);c&&!m;c=J("class_get_parent")(c)) m=J("class_get_method_from_name")(c,[a[1] UTF8String],1);
+                float x=[a[2] floatValue]; if(m) J("runtime_invoke")(m,rp,(P[]){&x},&ex); fprintf(stderr,"drive: rpfloat %s(%g)%s\n",[a[1] UTF8String],x,!m?" not found":ex?" threw":"");
+                #undef J
+            }); }
         else if([c isEqual:@"gc"]){ void *lib=NULL; for(uint32_t i=0;i<_dyld_image_count();i++) if(strstr(_dyld_get_image_name(i),"GameAssembly.dylib")) lib=dlopen(_dyld_get_image_name(i),RTLD_NOLOAD|RTLD_NOW);   // a full collection of the game's heap, timed
             void (*collect)(int)=lib?dlsym(lib,"il2cpp_gc_collect"):NULL; int64_t (*used)(void)=lib?dlsym(lib,"il2cpp_gc_get_used_size"):NULL;
             if(collect) main_do(^{ double t=CACurrentMediaTime(); collect(0); fprintf(stderr,"drive: gc %.1f ms, heap in use %.0f MB\n",(CACurrentMediaTime()-t)*1e3,used?used()/1e6:-1.); }); }
@@ -173,9 +182,9 @@ static void play(NSArray *lines){
     } }
 }
 __attribute__((constructor)) static void install(void){ const char *p=getenv("DRIVE"); if(!p) return;
-    outdir=[@(getenv("DRIVE_OUT")?:".") retain]; epoch=CACurrentMediaTime(); static id awake; awake=[[NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated|NSActivityLatencyCritical reason:@"test"] retain]; timeline=fopen([outdir stringByAppendingPathComponent:@"frames.tsv"].UTF8String,"w"); hook_present(); hook_link(); disk=dispatch_queue_create("drive",0);
+    outdir=[@(getenv("DRIVE_OUT")?:".") retain]; epoch=CACurrentMediaTime(); static id awake; awake=[[NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated|NSActivityLatencyCritical reason:@"test"] retain]; timeline=fopen([outdir stringByAppendingPathComponent:@"frames.tsv"].UTF8String,"w"); if(!getenv("DRIVE_REAL")){ hook_present(); hook_link(); }   // DRIVE_REAL=1: the real display link and glass (shot and frames.tsv are off; box.bin records the frames) disk=dispatch_queue_create("drive",0);
     NSArray *lines=[[[NSString stringWithContentsOfFile:@(p) encoding:NSUTF8StringEncoding error:nil] componentsSeparatedByString:@"\n"] retain];
-    class_replaceMethod(CAMetalLayer.class,@selector(nextDrawable),(IMP)next,"@@:");
+    if(!getenv("DRIVE_REAL")) class_replaceMethod(CAMetalLayer.class,@selector(nextDrawable),(IMP)next,"@@:");
     class_replaceMethod(NSApplication.class,@selector(isActive),(IMP)yes,"c@:"); class_replaceMethod(NSApplication.class,@selector(keyWindow),(IMP)keywin,"@@:");
     class_replaceMethod(NSWindow.class,@selector(isKeyWindow),(IMP)yes,"c@:"); class_replaceMethod(NSWindow.class,@selector(isMainWindow),(IMP)yes,"c@:");
     [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidFinishLaunchingNotification object:nil queue:nil usingBlock:^(NSNotification *n){
