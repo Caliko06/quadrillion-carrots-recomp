@@ -11,8 +11,35 @@
 #include <dirent.h>
 #include <time.h>
 #include <sys/stat.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
 static char *join(const char *a,const char *b){char *r;asprintf(&r,"%s%s",a,b);return r;}
 static int dated(const struct dirent *d){return d->d_name[0]=='2' && strlen(d->d_name)==15;}
+// The log never makes the game wait for the disk. Unity, the lifted runtime and the bridge write stdout/stderr
+// unbuffered, one write() per line, from the main thread too; with the disk full and swapping those writes stalled
+// for tens of ms (25% of the main thread's stall samples in session 20261217-190858 were in write() from vfprintf).
+// Now fd 1 and 2 are a pipe, and a child process holds what arrives in memory and writes it to the file.
+static struct { pthread_mutex_t m; pthread_cond_t c; char *b; size_t n,cap; int eof; } q={PTHREAD_MUTEX_INITIALIZER,PTHREAD_COND_INITIALIZER};
+static int qfd;
+static void *drain(void *x){
+    for(;;){ pthread_mutex_lock(&q.m); while(!q.n && !q.eof) pthread_cond_wait(&q.c,&q.m);
+        if(!q.n){ pthread_mutex_unlock(&q.m); return x; }
+        char *b=q.b; size_t n=q.n; q.b=NULL; q.n=q.cap=0; pthread_mutex_unlock(&q.m);
+        for(size_t o=0;o<n;){ ssize_t w=write(qfd,b+o,n-o); if(w<=0) break; o+=(size_t)w; } free(b); }
+}
+static int log_pump(const char *path){
+    int p[2]; if(pipe(p)) return 0;
+    int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC|O_APPEND,0644); if(fd<0){ close(p[0]); close(p[1]); return 0; }
+    pid_t c=fork(); if(c<0){ close(fd); close(p[0]); close(p[1]); return 0; }
+    if(c==0){                                             // the pump: reads as fast as the game writes, the disk waits here
+        close(p[1]); signal(SIGINT,SIG_IGN); signal(SIGTERM,SIG_IGN); qfd=fd; pthread_t t; pthread_create(&t,NULL,drain,NULL);
+        char b[65536]; ssize_t r; while((r=read(p[0],b,sizeof b))>0){ pthread_mutex_lock(&q.m);
+            if(q.n+(size_t)r>q.cap){ q.cap=(q.n+(size_t)r)*2; q.b=realloc(q.b,q.cap); } memcpy(q.b+q.n,b,(size_t)r); q.n+=(size_t)r;
+            pthread_cond_signal(&q.c); pthread_mutex_unlock(&q.m); }
+        pthread_mutex_lock(&q.m); q.eof=1; pthread_cond_signal(&q.c); pthread_mutex_unlock(&q.m); pthread_join(t,NULL); _exit(0); }
+    close(fd); close(p[0]); dup2(p[1],1); dup2(p[1],2); if(p[1]>2) close(p[1]); return 1;
+}
 int main(int argc,char **argv){
     char raw[PATH_MAX],self[PATH_MAX]; uint32_t n=sizeof raw;
     if(_NSGetExecutablePath(raw,&n) || !realpath(raw,self)) return 1;
@@ -50,7 +77,7 @@ int main(int argc,char **argv){
     if(w>1920){ h=(h*1920)/w; w=1920; }
     snprintf(width,sizeof width,"%zu",w);
     snprintf(height,sizeof height,"%zu",h);
-    char *fixed[]={player,"-logFile",(char *)log,"-force-metal","-disable-crash-handler",
+    char *fixed[]={player,"-logFile",log_pump(log)?"-":(char *)log,"-force-metal","-disable-crash-handler",
         "-screen-fullscreen","1","-screen-width",width,"-screen-height",height};
     int k=sizeof fixed/sizeof *fixed;
     char **args=calloc(k+argc+1,sizeof *args);
