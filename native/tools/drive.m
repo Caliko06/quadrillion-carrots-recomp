@@ -131,6 +131,7 @@ static void play(NSArray *lines){
         if([c isEqual:@"scene"]) while(!loaded(v[0])) usleep(200000);
         else if([c isEqual:@"continue"]){ int k=0; while(!loaded(3)&&k++<60){ if(k%10==1) main_do(^{ game_call("QuadrillionCarrots.UI","MenuScreen","ddx"); }); usleep(500000); } if(!loaded(3)){ fprintf(stderr,"drive: the farm did not load\n"); main_do(^{[NSApp terminate:nil];}); return; } }
         else if([c isEqual:@"wait"]) usleep(v[0]*1e6);
+        else if([c isEqual:@"call"]&&a.count>3) main_do(^{ game_call([a[1] UTF8String],[a[2] UTF8String],[a[3] UTF8String]); });   // call <namespace> <class> <method>: on its first object (QuadrillionCarrots bk btg: autosave)
         else if([c isEqual:@"calli"]&&a.count>4){ void *lib=NULL; for(uint32_t i=0;i<_dyld_image_count();i++) if(strstr(_dyld_get_image_name(i),"GameAssembly.dylib")) lib=dlopen(_dyld_get_image_name(i),RTLD_NOLOAD|RTLD_NOW);   // calli <namespace> <class> <static method> <int>...: what it returns for each
             if(lib) main_do(^{ typedef void *P;
                 #define J(n) ((P(*)())dlsym(lib,"il2cpp_" n))
