@@ -1,0 +1,9 @@
+scene 2
+wait 3
+continue
+wait 10
+freeze 1
+wait 0.5
+passes 16
+shot pa
+quit

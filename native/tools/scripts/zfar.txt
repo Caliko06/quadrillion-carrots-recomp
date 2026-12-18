@@ -1,0 +1,28 @@
+scene 2
+wait 3
+continue
+wait 10
+rpint set_mainLightShadowmapResolution 2048
+wait 1
+freeze 1
+wait 0.5
+passes 8
+zfar 15 16
+zfar 12 16
+zfar 14 16
+zfar 8 16
+use a
+shot za
+use b
+zfar 12 0
+wait 0.3
+shot z12
+zfar 14 0
+wait 0.3
+shot z14
+zfar 15 0
+wait 0.3
+shot z15
+use -
+zfar 0 0
+quit
