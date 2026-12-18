@@ -4,7 +4,8 @@
 //   libraries.bin       records {sha256[16], u64 length, data padded to 16}: compiled libraries by hash of their source
 //   pipelines.bin       MTLBinaryArchive: GPU code of every known pipeline (macOS ignores it after a GPU compiler
 //                       update and compiles as before)
-// MAC_SHADERS_RECORD=1 adds what is missing to both files while playing.
+// Every session appends the libraries it had to compile to libraries.bin (portable, append-only): a new shader stalls once,
+// then never again. MAC_SHADERS_FROZEN=1 stops that. MAC_SHADERS_RECORD=1 also records pipelines.bin (GPU-specific).
 #import <Metal/Metal.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <objc/message.h>
@@ -15,8 +16,8 @@
 typedef struct {uint64_t a,b;} ShaderKey;
 typedef struct {ShaderKey key; uint64_t size;} ShaderRecord;
 static struct {
-    const uint8_t *map; size_t size; uint32_t *slot; unsigned mask;   // open addressing: record offset / 16 + 1
-    id<MTLBinaryArchive> archive,fresh; NSURL *archive_url; NSArray *archives; int record; int fd; BOOL dirty; NSMutableSet *added; dispatch_queue_t queue;
+    const uint8_t *map; size_t size; uint32_t *slot; unsigned mask;   // open addressing: record offset / 8 + 1 (a 24-byte header keeps records 8-aligned, not 16)
+    id<MTLBinaryArchive> archive,fresh; NSURL *archive_url; NSArray *archives; int record,libs; int fd; BOOL dirty; NSMutableSet *added; dispatch_queue_t queue;
     _Atomic int hits,misses,pipe_hits,pipe_misses;
 } shaders;
 
@@ -30,13 +31,13 @@ static void shaders_index(void){
         const ShaderRecord *r=(void *)(shaders.map+o); size_t next=o+sizeof *r+(r->size+15&~15ull);
         if(next>shaders.size) break;   // cut short while recording
         unsigned i=r->key.a&shaders.mask; while(shaders.slot[i]) i=(i+1)&shaders.mask;
-        shaders.slot[i]=o/16+1; o=next;
+        shaders.slot[i]=o/8+1; o=next;
     }
 }
 static const ShaderRecord *shaders_find(ShaderKey k){
     if(!shaders.slot) return NULL;
     for(unsigned i=k.a&shaders.mask;shaders.slot[i];i=(i+1)&shaders.mask){
-        const ShaderRecord *r=(void *)(shaders.map+(shaders.slot[i]-1)*16ull);
+        const ShaderRecord *r=(void *)(shaders.map+(shaders.slot[i]-1)*8ull);
         if(r->key.a==k.a && r->key.b==k.b) return r;
     }
     return NULL;
@@ -68,10 +69,10 @@ static void shaders_save_pipelines(void){
     });
 }
 static void shaders_install(id<MTLDevice> dev,NSString *dir){
-    shaders.record=getenv("MAC_SHADERS_RECORD")!=NULL;
-    if(shaders.record) [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    shaders.record=getenv("MAC_SHADERS_RECORD")!=NULL; shaders.libs=shaders.record||!getenv("MAC_SHADERS_FROZEN");
+    if(shaders.libs) [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
     NSString *libs=[dir stringByAppendingPathComponent:@"libraries.bin"],*pipes=[dir stringByAppendingPathComponent:@"pipelines.bin"];
-    shaders.fd=open(libs.fileSystemRepresentation,shaders.record?O_RDWR|O_CREAT|O_APPEND:O_RDONLY,0644);
+    shaders.fd=open(libs.fileSystemRepresentation,shaders.libs?O_RDWR|O_CREAT|O_APPEND:O_RDONLY,0644);
     if(shaders.fd<0) return;
     struct stat st; fstat(shaders.fd,&st);
     if(st.st_size){ shaders.size=st.st_size; shaders.map=mmap(NULL,shaders.size,PROT_READ,MAP_PRIVATE,shaders.fd,0); if(shaders.map==MAP_FAILED){shaders.map=NULL;return;} shaders_index(); }
@@ -98,7 +99,7 @@ static void shaders_install(id<MTLDevice> dev,NSString *dir){
         }
         shaders.misses++; double t0=CACurrentMediaTime();
         id lib=((id(*)(id,SEL,id,id,NSError **))ls)(d,s,src,o,err); shaders_slow("shader library",t0,"not in libraries.bin");
-        if(lib && shaders.record && !r) shaders_save_library(k,lib);
+        if(lib && shaders.libs && !r) shaders_save_library(k,lib);
         return lib;
     }),method_getTypeEncoding(m));
     // With the archive attached a known pipeline takes 0.3 ms instead of 10 to 80 even when macOS has never seen it.
