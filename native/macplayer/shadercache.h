@@ -7,8 +7,9 @@
 // Every session appends the libraries it had to compile to libraries.bin (portable, append-only): a new shader stalls once,
 // then never again. MAC_SHADERS_FROZEN=1 stops that. MAC_SHADERS_RECORD=1 also records pipelines.bin (GPU-specific).
 // Pipelines the bundle's archive misses on this Mac (another GPU, or a macOS whose GPU compiler no longer takes it) are learnt
-// the same way, into ~/Library/Application Support/QuadrillionCarrots-Mac/Shaders/pipelines.bin: each compiles once, on the
-// first session, then comes from the archive. The file is written beside and renamed, so the copy in use stays mapped intact.
+// the same way, one small archive each in ~/Library/Application Support/QuadrillionCarrots-Mac/Shaders/learnt/: each compiles
+// once, on the first session, then comes from its archive. One archive per pipeline because a single shared one stops saving
+// for good once it holds a pipeline the archiver refuses ("expecting 'fragment' stage"); a refused one is just not kept.
 #import <Metal/Metal.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <objc/message.h>
@@ -20,7 +21,7 @@ typedef struct {uint64_t a,b;} ShaderKey;
 typedef struct {ShaderKey key; uint64_t size;} ShaderRecord;
 static struct {
     const uint8_t *map; size_t size; uint32_t *slot; unsigned mask;   // open addressing: record offset / 8 + 1 (a 24-byte header keeps records 8-aligned, not 16)
-    id<MTLBinaryArchive> archive,fresh; NSURL *archive_url; NSArray *archives; int record,libs; int fd; BOOL dirty; NSMutableSet *added; dispatch_queue_t queue;
+    id<MTLBinaryArchive> archive,fresh; NSURL *archive_url; NSArray *archives; int record,libs,learn,learnt_n,learn_refused; NSString *learnt; int fd; BOOL dirty; NSMutableSet *added; dispatch_queue_t queue;
     _Atomic int hits,misses,pipe_hits,pipe_misses;
 } shaders;
 
@@ -73,6 +74,19 @@ static void shaders_save_pipelines(void){
         else rename(tmp.fileSystemRepresentation,shaders.archive_url.fileSystemRepresentation);
     });
 }
+static void shaders_learn(id<MTLDevice> dev,id desc){   // on the shaders queue: one pipeline, one archive file
+    dispatch_async(shaders.queue,^{ @autoreleasepool{
+        MTLBinaryArchiveDescriptor *b=[[MTLBinaryArchiveDescriptor new] autorelease]; NSError *q=nil;
+        id<MTLBinaryArchive> one=[[dev newBinaryArchiveWithDescriptor:b error:&q] autorelease];
+        BOOL ok=[desc isKindOfClass:MTLRenderPipelineDescriptor.class]?[one addRenderPipelineFunctionsWithDescriptor:desc error:&q]:[one addComputePipelineFunctionsWithDescriptor:desc error:&q];
+        NSString *p=[shaders.learnt stringByAppendingPathComponent:[NSUUID.UUID.UUIDString stringByAppendingString:@".bin"]];
+        NSURL *tmp=[NSURL fileURLWithPath:[p stringByAppendingString:@".new"]];
+        if(ok && [one serializeToURL:tmp error:&q]){ rename(tmp.fileSystemRepresentation,p.fileSystemRepresentation); shaders.learnt_n++; }
+        else { unlink(tmp.fileSystemRepresentation); shaders.learn_refused++; }
+        fprintf(stderr,"macplayer: pipelines learnt %d, refused by the archiver %d\n",shaders.learnt_n,shaders.learn_refused);
+        [desc release];
+    } });
+}
 static void shaders_install(id<MTLDevice> dev,NSString *dir){
     shaders.record=getenv("MAC_SHADERS_RECORD")!=NULL; shaders.libs=shaders.record||!getenv("MAC_SHADERS_FROZEN");
     if(shaders.libs) [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
@@ -88,14 +102,15 @@ static void shaders_install(id<MTLDevice> dev,NSString *dir){
     if(!shaders.archive){ NSLog(@"shaders: archive not usable: %@",e); if(shaders.record){a.url=nil;shaders.archive=[dev newBinaryArchiveWithDescriptor:a error:&e];} }
     NSMutableArray *all=[NSMutableArray array]; if(shaders.archive) [all addObject:shaders.archive];
     if(!shaders.record && shaders.libs){   // learn: the bundle's archive stays as shipped, what it misses goes to the user's
-        NSString *u=[NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory,NSUserDomainMask,YES).firstObject stringByAppendingPathComponent:@"QuadrillionCarrots-Mac/Shaders"];
+        NSString *u=[NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory,NSUserDomainMask,YES).firstObject stringByAppendingPathComponent:@"QuadrillionCarrots-Mac/Shaders/learnt"];
         [NSFileManager.defaultManager createDirectoryAtPath:u withIntermediateDirectories:YES attributes:nil error:nil];
-        [shaders.archive_url release]; shaders.archive_url=[[NSURL fileURLWithPath:[u stringByAppendingPathComponent:@"pipelines.bin"]] retain];
-        a.url=access(shaders.archive_url.fileSystemRepresentation,R_OK)?nil:shaders.archive_url;
-        id<MTLBinaryArchive> mine=[dev newBinaryArchiveWithDescriptor:a error:&e];
-        if(!mine){ NSLog(@"shaders: learnt archive not usable, starting again: %@",e); a.url=nil; mine=[dev newBinaryArchiveWithDescriptor:a error:&e]; }
-        if(mine) [all addObject:mine];
-        shaders.record=mine!=nil;   // from here on, record into the user's archive
+        shaders.learnt=[u retain]; shaders.learn=1;
+        for(NSString *f in [NSFileManager.defaultManager contentsOfDirectoryAtPath:u error:nil]){
+            if(![f hasSuffix:@".bin"]) continue;
+            MTLBinaryArchiveDescriptor *b=[[MTLBinaryArchiveDescriptor new] autorelease]; b.url=[NSURL fileURLWithPath:[u stringByAppendingPathComponent:f]];
+            id<MTLBinaryArchive> one=[dev newBinaryArchiveWithDescriptor:b error:NULL];
+            if(one) [all addObject:[one autorelease]]; else unlink(b.url.fileSystemRepresentation);   // a newer GPU compiler: learnt again
+        }
     }
     shaders.archives=all.count?[all retain]:nil;
     shaders.queue=dispatch_queue_create("shaders",DISPATCH_QUEUE_SERIAL); shaders.added=[NSMutableSet new];
@@ -122,10 +137,10 @@ static void shaders_install(id<MTLDevice> dev,NSString *dir){
     SEL p=@selector(newRenderPipelineStateWithDescriptor:error:); Method pm=class_getInstanceMethod(c,p); rp=method_getImplementation(pm);
     class_replaceMethod(c,p,imp_implementationWithBlock(^id(id d,MTLRenderPipelineDescriptor *x,NSError **err){
         if(shaders.archives){ x.binaryArchives=shaders.archives; }
-        if(shaders.record){ id ok=[d newRenderPipelineStateWithDescriptor:x options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:NULL error:NULL];
+        if(shaders.record||shaders.learn){ id ok=[d newRenderPipelineStateWithDescriptor:x options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:NULL error:NULL];
             if(ok){shaders.pipe_hits++;return ok;}
             shaders.pipe_misses++; MTLRenderPipelineDescriptor *y=[x copy]; y.binaryArchives=nil;
-            dispatch_async(shaders.queue,^{ NSError *q=nil; if([shaders.fresh addRenderPipelineFunctionsWithDescriptor:y error:&q]) shaders.dirty=YES; else NSLog(@"shaders: %@",q); [y release]; });
+            if(shaders.learn) shaders_learn(d,y); else dispatch_async(shaders.queue,^{ NSError *q=nil; if([shaders.fresh addRenderPipelineFunctionsWithDescriptor:y error:&q]) shaders.dirty=YES; else NSLog(@"shaders: %@",q); [y release]; });
         }
         double t0=CACurrentMediaTime(); id r=((id(*)(id,SEL,id,NSError **))rp)(d,p,x,err); shaders_slow("render pipeline",t0,x.label.UTF8String?:"");
         return r;
@@ -133,10 +148,10 @@ static void shaders_install(id<MTLDevice> dev,NSString *dir){
     SEL q=@selector(newComputePipelineStateWithDescriptor:options:reflection:error:); Method qm=class_getInstanceMethod(c,q); cp=method_getImplementation(qm);
     class_replaceMethod(c,q,imp_implementationWithBlock(^id(id d,MTLComputePipelineDescriptor *x,NSUInteger o,void *r,NSError **err){
         if(shaders.archives) x.binaryArchives=shaders.archives;
-        if(shaders.record && !(o&MTLPipelineOptionFailOnBinaryArchiveMiss)){
+        if((shaders.record||shaders.learn) && !(o&MTLPipelineOptionFailOnBinaryArchiveMiss)){
             id ok=((id(*)(id,SEL,id,NSUInteger,void *,NSError **))cp)(d,q,x,o|MTLPipelineOptionFailOnBinaryArchiveMiss,r,NULL); if(ok){shaders.pipe_hits++;return ok;}
             shaders.pipe_misses++; MTLComputePipelineDescriptor *y=[x copy]; y.binaryArchives=nil;
-            dispatch_async(shaders.queue,^{ NSError *z=nil; if([shaders.fresh addComputePipelineFunctionsWithDescriptor:y error:&z]) shaders.dirty=YES; else NSLog(@"shaders: %@",z); [y release]; }); }
+            if(shaders.learn) shaders_learn(d,y); else dispatch_async(shaders.queue,^{ NSError *z=nil; if([shaders.fresh addComputePipelineFunctionsWithDescriptor:y error:&z]) shaders.dirty=YES; else NSLog(@"shaders: %@",z); [y release]; }); }
         double t0=CACurrentMediaTime(); id k=((id(*)(id,SEL,id,NSUInteger,void *,NSError **))cp)(d,q,x,o,r,err); shaders_slow("compute pipeline",t0,x.label.UTF8String?:"");
         return k;
     }),method_getTypeEncoding(qm));
