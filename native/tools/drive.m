@@ -122,6 +122,12 @@ static void game_call(const char *ns,const char *cls,const char *method){   // o
     if(!k||!o) return; P ex=0,ty=I("type_get_object")(I("class_get_type")(k)),all=I("runtime_invoke")(I("class_get_method_from_name")(o,"FindObjectsOfTypeAll",1),0,(P[]){ty},&ex);
     if(!all||ex||!((unsigned(*)(P))dlsym(lib,"il2cpp_array_length"))(all)){ fprintf(stderr,"drive: no %s yet\n",cls); return; }
     I("runtime_invoke")(I("class_get_method_from_name")(k,method,0),((P *)all)[4],0,&ex); fprintf(stderr,"drive: %s::%s%s\n",cls,method,ex?" threw":""); }
+static void static_call(const char *ns,const char *cls,const char *getter,const char *method){   // for objects that are not UnityEngine.Object: reached through a static getter
+    typedef void *P; void *lib=NULL; for(uint32_t i=0;i<_dyld_image_count();i++) if(strstr(_dyld_get_image_name(i),"GameAssembly.dylib")) lib=dlopen(_dyld_get_image_name(i),RTLD_NOLOAD|RTLD_NOW); if(!lib) return;
+    size_t n; P *a=I("domain_get_assemblies")(I("domain_get")(),&n),k=0; for(size_t i=0;i<n&&!k;i++) k=I("class_from_name")(I("assembly_get_image")(a[i]),ns,cls);
+    P g=k?I("class_get_method_from_name")(k,getter,0):0,ex=0,o=g?I("runtime_invoke")(g,0,0,&ex):0; if(!o||ex){ fprintf(stderr,"drive: no %s.%s yet\n",cls,getter); return; }
+    P m=0; for(P c=I("object_get_class")(o);c&&!m;c=I("class_get_parent")(c)) m=I("class_get_method_from_name")(c,method,0); if(!m){ fprintf(stderr,"drive: no %s\n",method); return; }
+    double t=CACurrentMediaTime(); I("runtime_invoke")(m,o,0,&ex); fprintf(stderr,"drive: %s.%s()->%s %.1f ms%s\n",cls,getter,method,(CACurrentMediaTime()-t)*1e3,ex?" threw":""); }
 static void main_do(void (^b)(void)){ dispatch_sync(dispatch_get_main_queue(),b); }
 void drive_shot(const char *name){ NSString *n=[[@(name) stringByAppendingString:@".png"] retain]; main_do(^{shot=n;}); for(int i=0;shot&&i<300;i++) usleep(10000); dispatch_sync(disk,^{}); }   // for gpulab: waits until it is on disk
 static void play(NSArray *lines){
@@ -131,7 +137,8 @@ static void play(NSArray *lines){
         if([c isEqual:@"scene"]) while(!loaded(v[0])) usleep(200000);
         else if([c isEqual:@"continue"]){ int k=0; while(!loaded(3)&&k++<60){ if(k%10==1) main_do(^{ game_call("QuadrillionCarrots.UI","MenuScreen","ddx"); }); usleep(500000); } if(!loaded(3)){ fprintf(stderr,"drive: the farm did not load\n"); main_do(^{[NSApp terminate:nil];}); return; } }
         else if([c isEqual:@"wait"]) usleep(v[0]*1e6);
-        else if([c isEqual:@"call"]&&a.count>3) main_do(^{ game_call([a[1] UTF8String],[a[2] UTF8String],[a[3] UTF8String]); });   // call <namespace> <class> <method>: on its first object (QuadrillionCarrots bk btg: autosave)
+        else if([c isEqual:@"call"]&&a.count>3) main_do(^{ game_call([a[1] UTF8String],[a[2] UTF8String],[a[3] UTF8String]); });   // call <namespace> <class> <method>: on its first object
+        else if([c isEqual:@"callon"]&&a.count>4) main_do(^{ static_call([a[1] UTF8String],[a[2] UTF8String],[a[3] UTF8String],[a[4] UTF8String]); });   // callon <namespace> <class> <static getter> <method>: QuadrillionCarrots Game get_World btg = autosave
         else if([c isEqual:@"calli"]&&a.count>4){ void *lib=NULL; for(uint32_t i=0;i<_dyld_image_count();i++) if(strstr(_dyld_get_image_name(i),"GameAssembly.dylib")) lib=dlopen(_dyld_get_image_name(i),RTLD_NOLOAD|RTLD_NOW);   // calli <namespace> <class> <static method> <int>...: what it returns for each
             if(lib) main_do(^{ typedef void *P;
                 #define J(n) ((P(*)())dlsym(lib,"il2cpp_" n))

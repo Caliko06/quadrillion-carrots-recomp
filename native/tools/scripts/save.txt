@@ -1,21 +1,16 @@
-# the game's own autosave (bk::btg, AutosaveAsync) five times, 5 s apart, then 25 s of play for a profile of every thread
-scene 2
-wait 3
+# the real autosave (bk::btg = AutosaveAsync, through Game.get_World) five times in The Clearing, with the shadow pass measured first
 continue
 wait 12
-freeze 1
-wait 0.3
 passes 3
-freeze 0
 wait 2
-call QuadrillionCarrots bk btg
+callon QuadrillionCarrots Game get_World btg
 wait 5
-call QuadrillionCarrots bk btg
+callon QuadrillionCarrots Game get_World btg
 wait 5
-call QuadrillionCarrots bk btg
+callon QuadrillionCarrots Game get_World btg
 wait 5
-call QuadrillionCarrots bk btg
+callon QuadrillionCarrots Game get_World btg
 wait 5
-call QuadrillionCarrots bk btg
-wait 25
+callon QuadrillionCarrots Game get_World btg
+wait 8
 quit
