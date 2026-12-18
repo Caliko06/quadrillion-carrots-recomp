@@ -56,12 +56,12 @@ int main(int argc,char **argv){
         struct dirent **list; int n=scandir(all,&list,dated,alphasort);
         for(int i=0;i<n-12;i++){ char *old=join(join(all,"/"),list[i]->d_name); unlink(join(old,"/Player.log")); unlink(join(old,"/box.bin")); rmdir(old); }
     }
-    setenv("DAISY_STEAMCLIENT",join(getenv("HOME"),"/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamclient.dylib"),0);
     if(!getenv("CFFIXED_USER_HOME")){setenv("CFFIXED_USER_HOME",home,1);setenv("HOME",home,1);}
     setenv("W64_ROOT",join(self,"/data"),0);
     setenv("W64_NOALERT","1",0); setenv("W64_EAGER","1",0);
     setenv("SteamAppId","5152560",0); setenv("SteamGameId","5152560",0);
-    setenv("CARROTS_STEAM_OFFLINE","1",0);              // local Steam backend: no Steam app, account or network
+    setenv("CARROTS_STEAM_OFFLINE","1",0);              // local Steam backend: no Steam app, account or network (nothing of Steam is read:
+                                                         // tested with Steam's app and folders and the network denied by a sandbox)
     setenv("CARROTS_STEAM_READONLY","1",0);              // no achievements or stats are sent to the account
     // Present from CAMetalDisplayLink: 77 -> 59 ms from input to screen, no held frames (native/tools/glass.swift)
     setenv("UNITY_USE_METAL_DISPLAY_LINK","1",0);

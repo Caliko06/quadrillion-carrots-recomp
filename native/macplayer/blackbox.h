@@ -50,12 +50,21 @@ static void box_skipped(int n){ BoxFrame *f=box_frame(n); if(f) f->flags|=1; }
 // How busy the GPU really is, once a second, as the driver counts it (the whole GPU: other apps and the compositor too).
 // A command buffer's GPUStart..GPUEnd is no measure of work: it spans waits and overlaps the next frame's buffers.
 #include <IOKit/IOKitLib.h>
+#include <libproc.h>
 static void box_gpu_load(void){
     static io_service_t g; if(!g) g=IOServiceGetMatchingService(kIOMainPortDefault,IOServiceMatching("IOAccelerator")); if(!g) return;
     CFDictionaryRef d=IORegistryEntryCreateCFProperty(g,CFSTR("PerformanceStatistics"),kCFAllocatorDefault,0); if(!d) return;
     BoxEvent *e=box_event(BOX_GPU); const CFStringRef k[3]={CFSTR("Device Utilization %"),CFSTR("Renderer Utilization %"),CFSTR("Tiler Utilization %")};
     for(int i=0;i<3;i++){ CFNumberRef v=CFDictionaryGetValue(d,k[i]); int x=-1; if(v) CFNumberGetValue(v,kCFNumberIntType,&x); e->f[i]=x; }
     CFRelease(d);
+    // What the game itself costs, as the kernel bills it: CPU energy (all cores, and P cores), the task's energy
+    // including its GPU work, and the GPU time it was given. f[3..6]: watts, watts, watts, GPU ms per second.
+    static double t0; static uint64_t c0,p0,e0,g0; double t=CACurrentMediaTime();
+    struct rusage_info_v6 r; task_power_info_v2_data_t w; mach_msg_type_number_t n=TASK_POWER_INFO_V2_COUNT;
+    if(proc_pid_rusage(getpid(),RUSAGE_INFO_V6,(rusage_info_t *)&r)||task_info(mach_task_self(),TASK_POWER_INFO_V2,(task_info_t)&w,&n)) return;
+    uint64_t c=r.ri_energy_nj,p=r.ri_penergy_nj,en=w.task_energy,gu=w.gpu_energy.task_gpu_utilisation;
+    if(t0>0 && t>t0){ double s=t-t0; e->f[3]=(c-c0)/1e9/s; e->f[4]=(p-p0)/1e9/s; e->f[5]=(en-e0)/1e9/s; e->f[6]=(gu-g0)/1e6/s; }
+    t0=t; c0=c; p0=p; e0=en; g0=gu;
 }
 static void *box_watch(void *x){
     pthread_setname_np("session recorder"); uint32_t told=0; mach_port_t me=mach_task_self(); double load=0;

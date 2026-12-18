@@ -21,7 +21,7 @@ def describe(kind,count,b):
     f=struct.unpack('<12f',b); i=struct.unpack('<12i',b); x=f' x{count}' if count>1 else ''
     return {1:lambda:f'key {KEYS.get(i[0],i[0])} {"down" if i[1] else "up"}',2:lambda:f'mouse {i[0]} {"down" if i[1] else "up"} at {f[2]:.2f},{f[3]:.2f}',3:lambda:f'wheel {f[0]:+.1f}',
         4:lambda:'window in front' if i[0] else 'window left the front',5:lambda:f'{b[:44].split(bytes(1))[0].decode(errors="replace")} {f[11]:g}{x}'.replace('_Injected',''),6:lambda:f'stall, {f[0]:.0f} ms and still going',
-        8:lambda:f'flicker: {count} of 2304 spots, {f[0]*100:.0f} % at {f[1]:.2f},{f[2]:.2f}',9:lambda:f'game saved, {i[0]} bytes',10:lambda:f'memory {f[0]:.0f} MB',12:lambda:f'GPU busy {f[0]:.0f} % (renderer {f[1]:.0f}, tiler {f[2]:.0f})'}.get(kind,lambda:'')()
+        8:lambda:f'flicker: {count} of 2304 spots, {f[0]*100:.0f} % at {f[1]:.2f},{f[2]:.2f}',9:lambda:f'game saved, {i[0]} bytes',10:lambda:f'memory {f[0]:.0f} MB',12:lambda:f'GPU busy {f[0]:.0f} % (renderer {f[1]:.0f}, tiler {f[2]:.0f}); game CPU {f[3]:.2f} W (P cores {f[4]:.2f}), task {f[5]:.2f} W, GPU {f[6]:.0f} ms/s'}.get(kind,lambda:'')()
 def symbols(s,tops):
     """addresses of the stalls -> function names; the player must still be the same build"""
     lib=next((p for p in (ROOT/'native/build/mac/Quadrillion Carrots.app',ROOT/'build/macplayer/UnityPlayer.app') if p.exists()),None)
@@ -74,6 +74,8 @@ def report(path):
         if e[2]==5 and e[4].startswith(b'!'): wrong[describe(*e[2:]).split(' 0')[0]]+=max(1,e[3])
     R['false_that_arrived_as_garbage']=dict(wrong.most_common(20)); fl=[e for e in E if e[2]==8]; R['flicker_seconds']=len(fl); R['flicker']=[[round(e[0]-s['up'],1),describe(*e[2:])] for e in sorted(fl,key=lambda e:-e[3])[:6]]
     gload=[(e[0],struct.unpack_from('<f',e[4])[0]) for e in E if e[2]==12 and not away(e[0])]
+    pw=[struct.unpack_from('<7f',e[4]) for e in E if e[2]==12 and not away(e[0])]; pw=[x for x in pw if x[3]>0][len(pw)//5:]   # after loading
+    if pw: R['power_W_cpu_pcores_task_gpu_ms_per_s']=[round(sum(x[i] for x in pw)/len(pw),2) for i in (3,4,5,6)]
     if gload:   # the GPU's own count, per second of play: is a slow stretch the GPU's doing?
         st=[f['start'] for f in F]; per=[]
         for t,u in gload:
