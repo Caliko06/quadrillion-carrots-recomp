@@ -54,6 +54,18 @@ class Fn:
             else: s.leaders.add(a)
     def table(s,prev,e):
         img=s.im.img
+        # LLVM (Burst): lea b,[rip+T]; ... movsxd r,[b+i*4]; add r,b; jmp r - entries are 32-bit offsets from T, the count from cmp i,N
+        for n,k in enumerate(reversed(prev[-16:])):
+            if k.mnemonic=='movsxd' and k.operands[1].type==X86_OP_MEM and k.operands[1].mem.scale==4 and k.operands[1].mem.index and not k.operands[1].mem.disp:
+                b=k.operands[1].mem.base; T=None; N=None; before=prev[:len(prev)-1-n]
+                for j in reversed(list(s.ins.values()) if not any(x.mnemonic=='lea' and x.operands[0].reg==b for x in before) else before):
+                    if j.address<k.address and j.mnemonic=='lea' and j.operands[0].reg==b and j.operands[1].mem.base==X86_REG_RIP:
+                        T=j.address+j.size+j.operands[1].mem.disp; break
+                for j in reversed(before):
+                    if j.mnemonic=='cmp' and j.operands[1].type==X86_OP_IMM: N=j.operands[1].imm+1; break
+                if T is None or N is None or N>4096: return None
+                r=[(T+struct.unpack_from('<i',img,T+4*i)[0])&0xffffffff for i in range(N)]
+                return r if all(s.rva<=v<e for v in r) else None
         for k in reversed(prev[-12:]):
             if k.mnemonic=='mov' and k.operands[1].type==X86_OP_MEM and k.operands[1].mem.scale==4 and k.operands[1].mem.disp>0x1000:
                 o=k.operands[1].mem.disp; r=[]
@@ -220,6 +232,70 @@ class Fn:
             if n>=128: return f'{d}=(V){{0}};'
             return f'{d}.o{">>" if m=="psrldq" else "<<"}={n};'
         if m in('paddd','psubd','paddq','psubq','paddw','paddb'): l={'d':'vi','q':'vq','w':'vw','b':'vb'}[m[-1]]; return f'{{V b={s.vv(k,O[1])};{s.x(k,O[0])}.{l}{"+" if m[1]=="a" else "-"}=b.{l};}}'
+        # SSE2 compares, masks, shifts and packs (Burst's x64_sse2 code), bit scans and BMI
+        r=re.fullmatch('cmp(eq|lt|le|unord|neq|nlt|nle|ord)(ss|ps|sd|pd)',m)
+        if r:
+            f='f' if r[2][1]=='s' else 'd'; n=1 if r[2][0]=='s' else (4 if f=='f' else 2); u='i' if f=='f' else 'q'
+            P={'eq':'a==b','lt':'a<b','le':'a<=b','unord':'a!=a||b!=b','neq':'!(a==b)','nlt':'!(a<b)','nle':'!(a<=b)','ord':'!(a!=a||b!=b)'}[r[1]]
+            t='float' if f=='f' else 'double'; d=s.x(k,O[0]); b=f'b.{f}[0]={s.vs(k,O[1],f)}' if n==1 else f'b={s.vv(k,O[1])}'
+            return f'{{V b;{b};for(int i=0;i<{n};i++){{{t} a={d}.{f}[i],b_=b.{f}[i];{{{t} b=b_;{d}.{u}[i]=({P})?~0ull:0;}}}}}}'
+        if m=='movmskps': return s.put(k,O[0],f'(({s.x(k,O[1])}.i[0]>>31)|({s.x(k,O[1])}.i[1]>>31<<1)|({s.x(k,O[1])}.i[2]>>31<<2)|({s.x(k,O[1])}.i[3]>>31<<3))')
+        if m=='movmskpd': return s.put(k,O[0],f'(({s.x(k,O[1])}.q[0]>>63)|({s.x(k,O[1])}.q[1]>>63<<1))')
+        r=re.fullmatch('pcmp(eq|gt)(b|w|d|q)',m)
+        if r:
+            z={'b':8,'w':16,'d':32,'q':64}[r[2]]; n=128//z; l={'b':'vb','w':'vw','d':'vi','q':'vq'}[r[2]]; d=s.x(k,O[0]); c='==' if r[1]=='eq' else '>'
+            return f'{{V b={s.vv(k,O[1])},t;for(int i=0;i<{n};i++)t.{l}[i]=((s{z}){d}.{l}[i]{c}(s{z})b.{l}[i])?(u{z})~0ull:0;{d}=t;}}'
+        if m=='cvttps2dq': return f'{{V b={s.vv(k,O[1])};for(int i=0;i<4;i++){s.x(k,O[0])}.i[i]=cvtt32(b.f[i]);}}'
+        if m=='cvttpd2dq': return f'{{V b={s.vv(k,O[1])},t={{0}};for(int i=0;i<2;i++)t.i[i]=cvtt32(b.d[i]);{s.x(k,O[0])}=t;}}'
+        if m=='cvtps2dq': return f'{{V b={s.vv(k,O[1])};for(int i=0;i<4;i++){s.x(k,O[0])}.i[i]=cvtt32(__builtin_rintf(b.f[i]));}}'
+        if m=='pmuludq': return f'{{V b={s.vv(k,O[1])};for(int i=0;i<2;i++){s.x(k,O[0])}.q[i]=(u64)(u32){s.x(k,O[0])}.q[i]*(u32)b.q[i];}}'
+        r=re.fullmatch('ps(ll|rl|ra)(w|d|q)',m)
+        if r:
+            z={'w':16,'d':32,'q':64}[r[2]]; n=128//z; l={'w':'vw','d':'vi','q':'vq'}[r[2]]; d=s.x(k,O[0])
+            cnt=f'{O[1].imm&0xffffffffffffffff:#x}ull' if O[1].type==X86_OP_IMM else f'{s.vv(k,O[1])}.q[0]'
+            if r[1]=='ra': e=f'(u{z})((s{z}){d}.{l}[i]>>(n>{z-1}?{z-1}:n))'
+            else: e=f'n>{z-1}?0:(u{z})({d}.{l}[i]{"<<" if r[1]=="ll" else ">>"}n)'
+            return f'{{u64 n={cnt};for(int i=0;i<{n};i++){d}.{l}[i]={e};}}'
+        if m in('psubb','psubw','paddusb','psubusb'):
+            if m in('psubb','psubw'): l='vb' if m[-1]=='b' else 'vw'; return f'{{V b={s.vv(k,O[1])};{s.x(k,O[0])}.{l}-=b.{l};}}'
+            d=s.x(k,O[0]); return f'{{V b={s.vv(k,O[1])};for(int i=0;i<16;i++){{int v={d}.vb[i]{"+" if m[1]=="a" else "-"}b.vb[i];{d}.vb[i]=v<0?0:v>255?255:v;}}}}'
+        if m in('bsr','bsf','tzcnt','lzcnt','popcnt'):
+            z=O[0].size*8; src=g(1)
+            if m=='popcnt': return f'{{u{z} a={src};cf=of=sf=pf=0;zf=!a;{s.put(k,O[0],"__builtin_popcountll(a)")}}}'
+            if m=='tzcnt': return f'{{u{z} a={src};u{z} t=a?__builtin_ctzll(a):{z};cf=!a;zf=!t;{s.put(k,O[0],"t")}}}'
+            if m=='lzcnt': return f'{{u{z} a={src};u{z} t=a?__builtin_clzll(a)-{64-z}:{z};cf=!a;zf=!t;{s.put(k,O[0],"t")}}}'
+            e='__builtin_ctzll(a)' if m=='bsf' else f'63-__builtin_clzll(a)'
+            return f'{{u{z} a={src};zf=!a;if(a){{{s.put(k,O[0],e)}}}}}'
+        if m in('shld','shrd'):
+            z=O[0].size*8; n='(u32)r1' if O[2].type==X86_OP_REG else str(O[2].imm)
+            if m=='shld': e=f'(u{z})((u{z})a<<n|(u{z})b>>({z}-n))'; c=f'(a>>({z}-n))&1'
+            else: e=f'(u{z})((u{z})a>>n|(u{z})b<<({z}-n))'; c=f'(a>>(n-1))&1'
+            return f'{{u{z} a={g(0)},b={g(1)},t;u32 n=({n})&{63 if z==64 else 31};if(n){{t={e};cf={c};_ZSP({z});{s.put(k,O[0],"t")}}}}}'
+        if m=='pextrw': return s.put(k,O[0],f'{s.x(k,O[1])}.vw[{O[2].imm&7}]')
+        if m=='pinsrw': return f'{s.x(k,O[0])}.vw[{O[2].imm&7}]=(u16){g(1,2) if O[1].type==X86_OP_MEM else g(1)};'
+        r=re.fullmatch('punpck(l|h)(bw|wd)',m)
+        if r:
+            l,n='vb' if r[2]=='bw' else 'vw',(8 if r[2]=='bw' else 4); o=0 if r[1]=='l' else n; d=s.x(k,O[0])
+            return f'{{V b={s.vv(k,O[1])},a={d},t;for(int i=0;i<{n};i++){{t.{l}[2*i]=a.{l}[i+{o}];t.{l}[2*i+1]=b.{l}[i+{o}];}}{d}=t;}}'
+        if m in('packsswb','packssdw','packuswb'):
+            d=s.x(k,O[0])
+            if m=='packssdw': return f'{{V b={s.vv(k,O[1])},a={d},t;for(int i=0;i<4;i++){{s32 x=a.i[i],y=b.i[i];t.vw[i]=x<-32768?-32768:x>32767?32767:x;t.vw[i+4]=y<-32768?-32768:y>32767?32767:y;}}{d}=t;}}'
+            lo,hi=(-128,127) if m=='packsswb' else (0,255)
+            return f'{{V b={s.vv(k,O[1])},a={d},t;for(int i=0;i<8;i++){{s16 x=a.vw[i],y=b.vw[i];t.vb[i]=x<{lo}?{lo}:x>{hi}?{hi}:x;t.vb[i+8]=y<{lo}?{lo}:y>{hi}?{hi}:y;}}{d}=t;}}'
+        if m=='shufpd': i=O[2].imm; d=s.x(k,O[0]); return f'{{V b={s.vv(k,O[1])},a={d};{d}.q[0]=a.q[{i&1}];{d}.q[1]=b.q[{i>>1&1}];}}'
+        if m in('pshuflw','pshufhw'):
+            i=O[2].imm; o=0 if m=='pshuflw' else 4; d=s.x(k,O[0])
+            return f'{{V b={s.vv(k,O[1])};{d}=b;'+''.join(f'{d}.vw[{o+j}]=b.vw[{o+(i>>2*j&3)}];' for j in range(4))+'}'
+        if m=='rcpps': return f'{{V b={s.vv(k,O[1])};for(int i=0;i<4;i++){s.x(k,O[0])}.f[i]=1.0f/b.f[i];}}'
+        if m=='rcpss': return f'{s.x(k,O[0])}.f[0]=1.0f/{s.vs(k,O[1],"f")};'
+        if m=='rsqrtss': return f'{s.x(k,O[0])}.f[0]=1.0f/__builtin_sqrtf({s.vs(k,O[1],"f")});'
+        if m=='rsqrtps': return f'{{V b={s.vv(k,O[1])};for(int i=0;i<4;i++){s.x(k,O[0])}.f[i]=1.0f/__builtin_sqrtf(b.f[i]);}}'
+        if m=='psadbw': d=s.x(k,O[0]); return f'{{V b={s.vv(k,O[1])},a={d};for(int h=0;h<2;h++){{u32 t=0;for(int i=0;i<8;i++){{int v=a.vb[h*8+i]-b.vb[h*8+i];t+=v<0?-v:v;}}{d}.q[h]=t;}}}}'
+        if m=='andn': z=O[0].size*8; return f'{{u{z} t=~{g(1)}&{g(2)};cf=of=0;zf=!t;sf=t>>{z-1};{s.put(k,O[0],"t")}}}'
+        if m in('shlx','shrx','sarx'):
+            z=O[0].size*8; n=f'({g(2)}&{z-1})'; e={'shlx':f'(u{z}){g(1)}<<{n}','shrx':f'(u{z}){g(1)}>>{n}','sarx':f'(u{z})((s{z}){g(1)}>>{n})'}[m]
+            return s.put(k,O[0],e)
+        if m=='bzhi': z=O[0].size*8; return f'{{u{z} a={g(1)};u32 n={g(2)}&255;u{z} t=n>={z}?a:a&(((u{z})1<<n)-1);cf=n>{z-1};of=0;zf=!t;sf=t>>{z-1};{s.put(k,O[0],"t")}}}'
         raise Unsup(m)
     def emit(s):
         b=[f'void F_{s.rva:x}(C*c){{DECL;LOAD;']; pend=None

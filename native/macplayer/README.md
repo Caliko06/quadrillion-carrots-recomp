@@ -31,7 +31,9 @@ Para probar URP con sus referencias originales en la copia, ejecuta el siguiente
 ```
 
 Sin los kernels de cómputo, URP falla en `ProbeVolumeUploadData`. Omite `--urp`
-para volver a la ruta integrada. Burst está excluido. La prueba no cubre todos los
+para volver a la ruta integrada. Burst: `python3 native/burst/burstlib.py` levanta
+`lib_burst_generated.dll` (variante SSE2) a `build/burst/lib_burst_generated.bundle`, que va en
+`Contents/PlugIns`. Los jobs corren nativos; las llamadas directas desde código administrado siguen en IL2CPP. La prueba no cubre todos los
 callbacks, los tipos de valor pasados por valor ni la estabilidad de sesiones largas.
 
 
