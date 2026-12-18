@@ -21,8 +21,8 @@
 static NSString *outdir; static _Atomic int presented; static dispatch_queue_t disk;
 static NSString *film; static int film_left,film_every,film_n; static NSString *shot;
 #define HZ 60.
-enum {SLOTS=3};
-static struct {id<MTLTexture> t; _Atomic int busy;} pool[SLOTS];
+enum {MAXSLOTS=8}; static int SLOTS=3;   // DRIVE_SLOTS=<n>: drawables in the off-screen pool (CAMetalLayer gives 3)
+static struct {id<MTLTexture> t; _Atomic int busy;} pool[MAXSLOTS];
 static double epoch,last_shown=-1; static int held=-1; static os_unfair_lock glass_lock=OS_UNFAIR_LOCK_INIT; static FILE *timeline; static _Atomic int starved;
 static double refresh(double t){ return epoch+ceil((t-epoch)*HZ-1e-3)/HZ; }   // first refresh at or after t
 @interface DriveDrawable:NSObject <CAMetalDrawable> @property(retain) id<MTLTexture> texture; @property(assign) CAMetalLayer *layer; @property(nonatomic) CFTimeInterval presentedTime; @property(nonatomic) NSUInteger drawableID;
@@ -94,7 +94,7 @@ static void hook_link(void){ Class c=CAMetalDisplayLink.class; SEL s=@selector(i
     class_replaceMethod(c,@selector(invalidate),imp_implementationWithBlock(^(id x){ if(lnk.me==x) lnk.me=nil; if(lnk.timer){CFRunLoopTimerInvalidate(lnk.timer);CFRelease(lnk.timer);lnk.timer=NULL;} }),"v@:"); }
 static void hook_present(void){ id b=[[MTLCreateSystemDefaultDevice() newCommandQueue] commandBuffer]; Class c=object_getClass(b);
     for(NSString *n in @[@"presentDrawable:",@"presentDrawable:atTime:",@"presentDrawable:afterMinimumDuration:"]){ SEL s=NSSelectorFromString(n); Method m=class_getInstanceMethod(c,s); IMP old=method_getImplementation(m);
-        class_replaceMethod(c,s,imp_implementationWithBlock(^(id x,id d,double t){ if([d isKindOfClass:DriveDrawable.class]) shown(x,d); else ((void(*)(id,SEL,id,double))old)(x,s,d,t); }),method_getTypeEncoding(m)); } }
+        class_replaceMethod(c,s,imp_implementationWithBlock(^(id x,id d,double t){ if([d isKindOfClass:DriveDrawable.class]){ if(s==@selector(presentDrawable:atTime:)) ((DriveDrawable *)d).target=t; shown(x,d); } else ((void(*)(id,SEL,id,double))old)(x,s,d,t); }),method_getTypeEncoding(m)); } }
 static BOOL yes(id x,SEL s){return YES;} static NSWindow *win(void){ for(NSWindow *w in NSApp.windows) if([NSStringFromClass(w.class) containsString:@"Player"]||w.contentView.frame.size.width>600) return w; return nil; }
 static id keywin(id a,SEL s){return win();}
 static void post(NSEvent *e){ if(e.type==NSEventTypeKeyDown||e.type==NSEventTypeKeyUp) [NSApp sendEvent:e]; else [NSApp postEvent:e atStart:NO]; }   // keys queued by a program are dropped, the window is not really key
@@ -182,7 +182,7 @@ static void play(NSArray *lines){
     } }
 }
 __attribute__((constructor)) static void install(void){ const char *p=getenv("DRIVE"); if(!p) return;
-    outdir=[@(getenv("DRIVE_OUT")?:".") retain]; epoch=CACurrentMediaTime(); static id awake; awake=[[NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated|NSActivityLatencyCritical reason:@"test"] retain]; timeline=fopen([outdir stringByAppendingPathComponent:@"frames.tsv"].UTF8String,"w"); if(!getenv("DRIVE_REAL")){ hook_present(); hook_link(); }   // DRIVE_REAL=1: the real display link and glass (shot and frames.tsv are off; box.bin records the frames) disk=dispatch_queue_create("drive",0);
+    outdir=[@(getenv("DRIVE_OUT")?:".") retain]; if(getenv("DRIVE_SLOTS")) SLOTS=MAX(1,MIN(MAXSLOTS,atoi(getenv("DRIVE_SLOTS")))); epoch=CACurrentMediaTime(); static id awake; awake=[[NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated|NSActivityLatencyCritical reason:@"test"] retain]; timeline=fopen([outdir stringByAppendingPathComponent:@"frames.tsv"].UTF8String,"w"); if(!getenv("DRIVE_REAL")){ hook_present(); if(!getenv("DRIVE_NOLINK")) hook_link(); }   /* DRIVE_NOLINK=1: the player's link is left to Startup (glass.h), which then asks this layer for drawables */   /* DRIVE_REAL=1: the real display link and glass (shot and frames.tsv are off; box.bin records the frames) */ disk=dispatch_queue_create("drive",0);
     NSArray *lines=[[[NSString stringWithContentsOfFile:@(p) encoding:NSUTF8StringEncoding error:nil] componentsSeparatedByString:@"\n"] retain];
     if(!getenv("DRIVE_REAL")) class_replaceMethod(CAMetalLayer.class,@selector(nextDrawable),(IMP)next,"@@:");
     class_replaceMethod(NSApplication.class,@selector(isActive),(IMP)yes,"c@:"); class_replaceMethod(NSApplication.class,@selector(keyWindow),(IMP)keywin,"@@:");

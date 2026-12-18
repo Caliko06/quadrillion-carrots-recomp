@@ -52,6 +52,7 @@ static void log_pipelines(void){
 #include "metalopt.h"
 #include "input.h"
 #include "pacing.h"
+#include "glass.h"
 #include "vquery.h"
 
 // The player variation has no MainMenu.nib. Bind Unity's own application and delegate, and give it a minimal menu
@@ -77,6 +78,7 @@ static int launch(int argc,const char **argv){
         if(!getenv("MAC_NOSHADERCACHE")) shaders_install(gpu,[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"Shaders"]);
         id<MTLCommandBuffer> sample=[[gpu newCommandQueue] commandBuffer];
         if(!getenv("MAC_NOMETALOPT")) metalopt_install(gpu);
+        glass_install(sample);   // before pacing: pacing wraps its present
         pacing_install(sample);
         if(getenv("MAC_PSO")) log_pipelines();
         [app run];
