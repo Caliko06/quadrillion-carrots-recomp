@@ -74,7 +74,8 @@ static void glass_install(id<MTLCommandBuffer> sample){
     glass.queue=[sample.device newCommandQueue];
     glass.out=dispatch_queue_create("glass",dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_USER_INTERACTIVE,0));
     Class c=CAMetalDisplayLink.class; SEL s=@selector(initWithMetalLayer:); static IMP init; init=method_getImplementation(class_getInstanceMethod(c,s));
-    class_replaceMethod(c,s,imp_implementationWithBlock(^id(id x,CAMetalLayer *l){ glass.layer=[l retain]; return glass.link=((id(*)(id,SEL,id))init)(x,s,l); }),"@@:@");
+    class_replaceMethod(c,s,imp_implementationWithBlock(^id(id x,CAMetalLayer *l){ glass.layer=[l retain];   // the link gets a layer of its own: a layer tied to a link throws on -nextDrawable
+        return glass.link=((id(*)(id,SEL,id))init)(x,s,[CAMetalLayer layer]); }),"@@:@");
     class_replaceMethod(c,@selector(addToRunLoop:forMode:),imp_implementationWithBlock(^(id x,NSRunLoop *r,NSString *m){
         if(glass.clock) return;
         if(lab){   // the lab's Air session has no display that refreshes: a 60 Hz timer, as drive.m's own link
