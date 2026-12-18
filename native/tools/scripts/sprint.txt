@@ -1,0 +1,22 @@
+# 24 min sprint: who calls VirtualQuery (MAC_VQTRACE), powf behind the APV crash, leaves' shadow alternatives, 2048 shadow map
+scene 2
+wait 3
+continue
+wait 10
+calli UnityEngine.Rendering ProbeVolumeBakingSet GetCellSizeInBricks -2 -1 0 1 2 3 4 5 6
+gc
+freeze 1
+wait 0.5
+passes 8
+alt /Users/angel1/RE-CARROTS/alt-claude/leaves-nodiscard 24
+alt /Users/angel1/RE-CARROTS/alt-claude/leaves-half 24
+use a
+shot s4096
+rpint set_mainLightShadowmapResolution 2048
+wait 1
+passes 8
+shot s2048
+rpint set_mainLightShadowmapResolution 4096
+freeze 0
+wait 1
+quit

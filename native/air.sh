@@ -23,8 +23,9 @@ else
   echo $$ > ~/RE-CARROTS/.turn/pid; trap 'rm -rf ~/RE-CARROTS/.turn' EXIT; fi
  R=$PWD; O=$R/air/$label; rm -rf "$R/air/${label:?}"; mkdir -p "$O" home/Library/Logs
 ln -sfn "$R/UnityPlayer.app/Contents/Resources/Data" data/Quadrillion_Carrots_Data
-env_xml=""; for v in UNITY_USE_METAL_DISPLAY_LINK=1 $([ -n "${SIM:-}" ] && echo "MAC_INSERT=$R/sim.dylib" || echo "MAC_INSERT=$R/drive.dylib") $([ -n "${SIM:-}" ] || echo "DRIVE=$HOME/$dest/native/tools/scripts/${SCRIPT:-farm}.txt") DRIVE_OUT="$O" MAC_BOX="$O/box.bin" HOME="$R/home" CFFIXED_USER_HOME="$R/home" W64_ROOT="$R/data" W64_MUTE=1 MAC_LOG="$O/player.log" DAISY_STEAMCLIENT="$HOME/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamclient.dylib" "$@" ${SIM:+"SIM=$HOME/$dest/native/tools/scripts/sim-$SIM.txt"}; do
-  env_xml+="<key>${v%%=*}</key><string>${v#*=}</string>"; done
+env_xml=""; seen=""; for v in "$@"; do seen="$seen ${v%%=*}"; env_xml+="<key>${v%%=*}</key><string>${v#*=}</string>"; done; for v in UNITY_USE_METAL_DISPLAY_LINK=1 $([ -n "${SIM:-}" ] && echo "MAC_INSERT=$R/sim.dylib" || echo "MAC_INSERT=$R/drive.dylib") $([ -n "${SIM:-}" ] || echo "DRIVE=$HOME/$dest/native/tools/scripts/${SCRIPT:-farm}.txt") DRIVE_OUT="$O" MAC_BOX="$O/box.bin" HOME="$R/home" CFFIXED_USER_HOME="$R/home" W64_ROOT="$R/data" W64_MUTE=1 MAC_LOG="$O/player.log" DAISY_STEAMCLIENT="$HOME/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamclient.dylib" "$@" ${SIM:+"SIM=$HOME/$dest/native/tools/scripts/sim-$SIM.txt"}; do
+  k=${v%%=*}; case " ${seen:-} " in *" $k "*) continue;; esac; seen="${seen:-} $k"   # a NAME=value given to air.sh replaces the default
+  env_xml+="<key>$k</key><string>${v#*=}</string>"; done
 cat > "$O/job.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>Label</key><string>$job</string><key>RunAtLoad</key><true/><key>ProcessType</key><string>Interactive</string>
 <key>ProgramArguments</key><array><string>$R/UnityPlayer.app/Contents/MacOS/Carrots</string>$(printf "<string>%s</string>" "${args[@]}")</array>

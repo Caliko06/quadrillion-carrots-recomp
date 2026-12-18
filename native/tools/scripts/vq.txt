@@ -1,0 +1,18 @@
+# the game's collector, timed (drive gc) with the Mac answer of VirtualQuery or the old one (MAC_VQ64K=1); then what the shadow pass costs per pipeline
+scene 2
+wait 3
+continue
+wait 10
+gc
+wait 1
+gc
+wait 1
+gc
+wait 1
+freeze 1
+wait 0.5
+ablate 1 6
+freeze 0
+wait 2
+gc
+quit

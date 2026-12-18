@@ -1,0 +1,35 @@
+# gameplay probe: sprint (Shift as a real modifier) against walking, then which pipeline draws what (sweep of blended draws)
+scene 2
+wait 3
+continue
+wait 8
+shot start
+down 13
+wait 3
+down 56
+wait 3
+up 56
+wait 2
+down 56
+wait 3
+up 56
+up 13
+wait 1
+look 1200 0 1.5
+down 13
+down 56
+film sprint 20 3
+wait 3
+up 56
+up 13
+wait 1
+shot trees
+film trees 20 2
+wait 1
+freeze 1
+wait 0.5
+passes 10
+sweep sw 1
+freeze 0
+wait 1
+quit

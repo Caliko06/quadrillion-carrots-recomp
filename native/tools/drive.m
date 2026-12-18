@@ -7,7 +7,7 @@
 //   scene <n>                wait until build scene n is loaded (the player's log says "loaded=")
 //   continue                 call the menu's own Continue (MenuScreen::ddx) and wait for the farm; keys depend on a focus this session may not have
 //   wait <s> | key <code> <hold s> | down <code> | up <code> | button <0|1> <hold s> | look <counts x> <counts y> <seconds>
-//   shot <name> | film <name> <frames> <every n frames> | cursor <x 0..1> <y 0..1> | click <x> <y> | say <text> | quit
+//   shot <name> | film <name> <frames> <every n frames> | cursor <x 0..1> <y 0..1> | click <x> <y> | say <text> | gc | quit
 #import <AppKit/AppKit.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
@@ -98,7 +98,13 @@ static void hook_present(void){ id b=[[MTLCreateSystemDefaultDevice() newCommand
 static BOOL yes(id x,SEL s){return YES;} static NSWindow *win(void){ for(NSWindow *w in NSApp.windows) if([NSStringFromClass(w.class) containsString:@"Player"]||w.contentView.frame.size.width>600) return w; return nil; }
 static id keywin(id a,SEL s){return win();}
 static void post(NSEvent *e){ if(e.type==NSEventTypeKeyDown||e.type==NSEventTypeKeyUp) [NSApp sendEvent:e]; else [NSApp postEvent:e atStart:NO]; }   // keys queued by a program are dropped, the window is not really key
-static void key(int code,BOOL down){ CGEventRef c=CGEventCreateKeyboardEvent(NULL,code,down); NSEvent *q=[NSEvent eventWithCGEvent:c]; CFRelease(c);
+static NSEventModifierFlags held_mods;
+static NSEventModifierFlags modifier(int code){ switch(code){ case 56: case 60: return NSEventModifierFlagShift; case 59: case 62: return NSEventModifierFlagControl; case 58: case 61: return NSEventModifierFlagOption; case 55: case 54: return NSEventModifierFlagCommand; } return 0; }
+static void key(int code,BOOL down){ NSEventModifierFlags m=modifier(code);
+    if(m){ held_mods=down?held_mods|m:held_mods&~m;   // a modifier only ever arrives as flagsChanged
+        CGEventRef c=CGEventCreateKeyboardEvent(NULL,code,down); CGEventSetType(c,kCGEventFlagsChanged); CGEventSetFlags(c,(CGEventFlags)held_mods); NSEvent *q=[NSEvent eventWithCGEvent:c]; CFRelease(c);
+        [NSApp sendEvent:[NSEvent keyEventWithType:NSEventTypeFlagsChanged location:NSZeroPoint modifierFlags:held_mods timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:win().windowNumber context:nil characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:code]?:q]; return; }
+    CGEventRef c=CGEventCreateKeyboardEvent(NULL,code,down); NSEvent *q=[NSEvent eventWithCGEvent:c]; CFRelease(c);
     post([NSEvent keyEventWithType:down?NSEventTypeKeyDown:NSEventTypeKeyUp location:NSZeroPoint modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:win().windowNumber context:nil characters:q.characters?:@"" charactersIgnoringModifiers:q.charactersIgnoringModifiers?:@"" isARepeat:NO keyCode:code]); }
 static CGPoint at={.5,.5};
 static void mouse(CGEventType t,double dx,double dy,int button){ NSWindow *w=win(); NSRect f=w.frame; CGFloat H=NSScreen.screens.firstObject.frame.size.height; NSRect v=[w convertRectToScreen:w.contentView.frame];
@@ -117,6 +123,7 @@ static void game_call(const char *ns,const char *cls,const char *method){   // o
     if(!all||ex||!((unsigned(*)(P))dlsym(lib,"il2cpp_array_length"))(all)){ fprintf(stderr,"drive: no %s yet\n",cls); return; }
     I("runtime_invoke")(I("class_get_method_from_name")(k,method,0),((P *)all)[4],0,&ex); fprintf(stderr,"drive: %s::%s%s\n",cls,method,ex?" threw":""); }
 static void main_do(void (^b)(void)){ dispatch_sync(dispatch_get_main_queue(),b); }
+void drive_shot(const char *name){ NSString *n=[[@(name) stringByAppendingString:@".png"] retain]; main_do(^{shot=n;}); for(int i=0;shot&&i<300;i++) usleep(10000); dispatch_sync(disk,^{}); }   // for gpulab: waits until it is on disk
 static void play(NSArray *lines){
     for(NSString *line in lines){ @autoreleasepool{ NSArray *a=[[line componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceCharacterSet] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length>0"]];
         if(!a.count||[line hasPrefix:@"#"]) continue; NSString *c=a[0]; double av[4]={0},*v=av; for(int i=1;i<MIN(5,(int)a.count);i++) v[i-1]=[a[i] doubleValue];
@@ -124,6 +131,26 @@ static void play(NSArray *lines){
         if([c isEqual:@"scene"]) while(!loaded(v[0])) usleep(200000);
         else if([c isEqual:@"continue"]){ int k=0; while(!loaded(3)&&k++<60){ if(k%10==1) main_do(^{ game_call("QuadrillionCarrots.UI","MenuScreen","ddx"); }); usleep(500000); } if(!loaded(3)){ fprintf(stderr,"drive: the farm did not load\n"); main_do(^{[NSApp terminate:nil];}); return; } }
         else if([c isEqual:@"wait"]) usleep(v[0]*1e6);
+        else if([c isEqual:@"calli"]&&a.count>4){ void *lib=NULL; for(uint32_t i=0;i<_dyld_image_count();i++) if(strstr(_dyld_get_image_name(i),"GameAssembly.dylib")) lib=dlopen(_dyld_get_image_name(i),RTLD_NOLOAD|RTLD_NOW);   // calli <namespace> <class> <static method> <int>...: what it returns for each
+            if(lib) main_do(^{ typedef void *P;
+                #define J(n) ((P(*)())dlsym(lib,"il2cpp_" n))
+                size_t n; P *as=J("domain_get_assemblies")(J("domain_get")(),&n),k=0; for(size_t i=0;i<n&&!k;i++) k=J("class_from_name")(J("assembly_get_image")(as[i]),[a[1] UTF8String],[a[2] UTF8String]);
+                P m=k?J("class_get_method_from_name")(k,[a[3] UTF8String],1):0; if(!m){ fprintf(stderr,"drive: calli: no %s.%s::%s\n",[a[1] UTF8String],[a[2] UTF8String],[a[3] UTF8String]); return; }
+                for(NSUInteger j=4;j<a.count;j++){ int x=[a[j] intValue]; P ex=0; P r=J("runtime_invoke")(m,0,(P[]){&x},&ex); fprintf(stderr,"drive: calli %s(%d) = %d%s\n",[a[3] UTF8String],x,r&&!ex?*(int *)J("object_unbox")(r):-999999,ex?" threw":""); }
+                #undef J
+            }); }
+        else if([c isEqual:@"rpint"]&&a.count>2){ void *lib=NULL; for(uint32_t i=0;i<_dyld_image_count();i++) if(strstr(_dyld_get_image_name(i),"GameAssembly.dylib")) lib=dlopen(_dyld_get_image_name(i),RTLD_NOLOAD|RTLD_NOW);   // rpint <method> <int>: on the active render pipeline asset
+            if(lib) main_do(^{ typedef void *P;
+                #define J(n) ((P(*)())dlsym(lib,"il2cpp_" n))
+                size_t n; P *as=J("domain_get_assemblies")(J("domain_get")(),&n),k=0; for(size_t i=0;i<n&&!k;i++) k=J("class_from_name")(J("assembly_get_image")(as[i]),"UnityEngine.Rendering","GraphicsSettings");
+                P ex=0,rp=k?J("runtime_invoke")(J("class_get_method_from_name")(k,"get_currentRenderPipeline",0),0,0,&ex):0; if(!rp){ fprintf(stderr,"drive: rpint: no pipeline asset\n"); return; }
+                P m=0; for(P c=J("object_get_class")(rp);c&&!m;c=J("class_get_parent")(c)) m=J("class_get_method_from_name")(c,[a[1] UTF8String],1);
+                int x=[a[2] intValue]; if(m) J("runtime_invoke")(m,rp,(P[]){&x},&ex); fprintf(stderr,"drive: rpint %s(%d)%s\n",[a[1] UTF8String],x,!m?" not found":ex?" threw":"");
+                #undef J
+            }); }
+        else if([c isEqual:@"gc"]){ void *lib=NULL; for(uint32_t i=0;i<_dyld_image_count();i++) if(strstr(_dyld_get_image_name(i),"GameAssembly.dylib")) lib=dlopen(_dyld_get_image_name(i),RTLD_NOLOAD|RTLD_NOW);   // a full collection of the game's heap, timed
+            void (*collect)(int)=lib?dlsym(lib,"il2cpp_gc_collect"):NULL; int64_t (*used)(void)=lib?dlsym(lib,"il2cpp_gc_get_used_size"):NULL;
+            if(collect) main_do(^{ double t=CACurrentMediaTime(); collect(0); fprintf(stderr,"drive: gc %.1f ms, heap in use %.0f MB\n",(CACurrentMediaTime()-t)*1e3,used?used()/1e6:-1.); }); }
         else if([c isEqual:@"key"]){ main_do(^{key(v[0],YES);}); usleep(v[1]*1e6); main_do(^{key(v[0],NO);}); }
         else if([c isEqual:@"down"]||[c isEqual:@"up"]) main_do(^{key(v[0],[c isEqual:@"down"]);});
         else if([c isEqual:@"cursor"]) main_do(^{at=CGPointMake(v[0],v[1]); mouse(kCGEventMouseMoved,1,0,0);});

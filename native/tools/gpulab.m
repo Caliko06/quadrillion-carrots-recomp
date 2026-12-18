@@ -117,12 +117,23 @@ static void alternates(NSString *folder){ int n=0; BOOL nofs=[NSFileManager.defa
 static void timescale(float x){ void *lib=NULL; for(uint32_t i=0;i<_dyld_image_count();i++) if(strstr(_dyld_get_image_name(i),"GameAssembly.dylib")) lib=dlopen(_dyld_get_image_name(i),RTLD_NOLOAD|RTLD_NOW); if(!lib) return; typedef void *P;
     #define I(n) ((P(*)())dlsym(lib,"il2cpp_" n))
     size_t n; P *a=I("domain_get_assemblies")(I("domain_get")(),&n),k=0; for(size_t i=0;i<n&&!k;i++) k=I("class_from_name")(I("assembly_get_image")(a[i]),"UnityEngine","Time"); P m=I("class_get_method_from_name")(k,"set_timeScale",1),ex=0; I("runtime_invoke")(m,0,(P[]){&x},&ex); fprintf(out,"time scale %g%s\n",x,ex?" failed":""); fflush(out); }
+// every pipeline of a frame left out in turn, with a picture of each (drive_shot from drive.m): which draw makes what is on screen
+static void sweep(const char *tag,int blended){ set_side('a'); collect(2); NSMutableDictionary *t=table(); NSMutableArray *all=[NSMutableArray array],*where=[NSMutableArray array];
+    for(NSString *k in [t.allKeys sortedArrayUsingSelector:@selector(compare:)]){ Pass *p=t[k][@"p"]; if(!p) continue; for(NSValue *v in p->ps) if(![all containsObject:v]){ [all addObject:v]; [where addObject:k]; } }
+    void (*shoot)(const char *)=dlsym(RTLD_DEFAULT,"drive_shot"); if(!shoot){ fprintf(out,"sweep: no drive_shot\n"); return; }
+    set_side('b'); skip=NULL; usleep(300000); char n[300]; snprintf(n,sizeof n,"%s-all",tag); shoot(n);
+    for(NSUInteger j=0;j<all.count;j++){ NSValue *v=all[j]; Info *i; @synchronized(psos){ i=[psos objectForKey:(id)v.pointerValue]; } if(!i) continue;
+        BOOL b=i->d.colorAttachments[0].blendingEnabled; if(blended&&!b) continue;
+        skip=v.pointerValue; usleep(300000); snprintf(n,sizeof n,"%s-%d",tag,i->n); shoot(n); skip=NULL;
+        fprintf(out,"sweep %s pass %s #%d %s vs %s fs %s blend %d\n",n,[where[j] UTF8String],i->n,i->label.UTF8String,i->vs.UTF8String,i->fs.UTF8String,b); fflush(out); }
+    skip=NULL; set_side(0); }
 BOOL lab_command(const char *line){ @autoreleasepool{ char c[32]="",w[512]=""; int n=0; sscanf(line,"%31s",c); if(!out) return NO;
     if(!strcmp(c,"freeze")){ float x=1; sscanf(line,"%*s %f",&x); dispatch_sync(dispatch_get_main_queue(),^{timescale(x?0:1);}); }
     else if(!strcmp(c,"passes")||!strcmp(c,"list")){ n=20; sscanf(line,"%*s %d",&n); set_side('a'); fprintf(out,"== %s\n",line); passes(n,NO,c[0]=='l'); set_side(0); }
     else if(!strcmp(c,"ablate")){ int k=0; n=12; sscanf(line,"%*s %d %d",&k,&n); ablate(k,n); }
     else if(!strcmp(c,"alt")){ n=40; sscanf(line,"%*s %511s %d",w,&n); alternates(@(w)); set_side(0); fprintf(out,"== %s\n",line); passes(n,YES,NO); }
     else if(!strcmp(c,"grab")){ int k=0; sscanf(line,"%*s %d %511s",&k,w); grabdir=[[dir stringByAppendingPathComponent:@(w)] retain]; void *t=NULL; @synchronized(psos){ for(id p in psos) if(((Info *)[psos objectForKey:p])->n==k) t=p; } grabbed=0; int f=frame; grab=t; while(!grabbed&&frame<f+30) usleep(20000); grab=NULL; @synchronized(state){[state removeAllObjects];} fprintf(out,"grab %d %s\n",k,grabbed?"done":"failed"); }
+    else if(!strcmp(c,"sweep")){ int b=0; sscanf(line,"%*s %511s %d",w,&b); sweep(w,b); }
     else if(!strcmp(c,"use")){ sscanf(line,"%*s %511s",w); set_side(w[0]=='-'?0:w[0]); usleep(200000); }
     else return NO; fprintf(out,"-- done %s\n",line); fflush(out); return YES; } }
 __attribute__((constructor)) static void install(void){ const char *o=getenv("DRIVE_OUT"); if(!o||!getenv("GPULAB")) return; dir=[@(o) retain]; [NSFileManager.defaultManager createDirectoryAtPath:[dir stringByAppendingString:@"/msl"] withIntermediateDirectories:YES attributes:nil error:nil]; out=fopen([dir stringByAppendingString:@"/lab.txt"].UTF8String,"w");
