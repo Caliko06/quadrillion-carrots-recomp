@@ -27,6 +27,7 @@ if not app.exists():
     (out/'resources.tmp').replace(data/'Resources/unity default resources')
 run(root/'build/shaders/venv/bin/python',here/'metal.py',*sys.argv[1:])
 run(sys.executable,here/'picture.py',data,'100','auto')   # the original picture. 50 fsr: the scene at half size per side, 32 -> 59 fps at 4K on a base M4, softer foliage
+run(sys.executable,here/'shadowmap.py',data,'2048')   # see shadowmap.py: the leaves' shadows halve the GPU frame at 4096
 guest.mkdir(exist_ok=True)
 for name in ['GameAssembly.dll','baselib.dll']:
     clone(root/'game'/name,guest/name)
