@@ -75,7 +75,7 @@ static void glass_tick(double now,double next){ @autoreleasepool{   // a refresh
 static double glass_epoch;
 static void glass_timer(CFRunLoopTimerRef t,void *x){ double v=glass_epoch+floor((CACurrentMediaTime()-glass_epoch)*60)/60; glass_tick(v,v+1/60.); }
 static void glass_install(id<MTLCommandBuffer> sample){
-    static BOOL lab; lab=NSClassFromString(@"DriveDrawable")!=nil;   // drive.m: the lab's layer
+    static BOOL lab; lab=NSClassFromString(@"DriveDrawable")!=nil && !getenv("DRIVE_REAL");   // drive.m: the lab's layer (DRIVE_REAL: the real one, as shipped)
     if(getenv("MAC_NOGLASS")||(lab&&!getenv("DRIVE_NOLINK"))) return;   // drive.m's own link stays in charge
     glass.queue=[sample.device newCommandQueue]; glass.link_hooked=YES;
     { const char *k=getenv("MAC_GLASS_CAP"); glass.cap=k?atoi(k):0; }
