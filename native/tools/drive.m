@@ -5,7 +5,7 @@
 // DRIVE_OUT/frames.tsv: one line per frame shown (seconds): update, main thread done, GPU start, GPU end, asked for, shown.
 // DRIVE=<script file> DRIVE_OUT=<folder>. One action per line; the clock of a block starts when its scene is loaded:
 //   scene <n>                wait until build scene n is loaded (the player's log says "loaded=")
-//   continue                 call the menu's own Continue (MenuScreen::ddx) and wait for the farm; keys depend on a focus this session may not have
+//   continue                 call the menu's own Continue (MenuScreen::dgp in build 27552034) and wait for the farm; keys depend on a focus this session may not have
 //   wait <s> | key <code> <hold s> | down <code> | up <code> | button <0|1> <hold s> | look <counts x> <counts y> <seconds>
 //   shot <name> | film <name> <frames> <every n frames> | cursor <x 0..1> <y 0..1> | click <x> <y> | say <text> | gc | quit
 #import <AppKit/AppKit.h>
@@ -135,7 +135,7 @@ static void play(NSArray *lines){
         if(!a.count||[line hasPrefix:@"#"]) continue; NSString *c=a[0]; double av[4]={0},*v=av; for(int i=1;i<MIN(5,(int)a.count);i++) v[i-1]=[a[i] doubleValue];
         fprintf(stderr,"drive: %.2f frame %d %s\n",CACurrentMediaTime(),presented,line.UTF8String);
         if([c isEqual:@"scene"]) while(!loaded(v[0])) usleep(200000);
-        else if([c isEqual:@"continue"]){ int k=0; while(!loaded(3)&&k++<60){ if(k%10==1) main_do(^{ game_call("QuadrillionCarrots.UI","MenuScreen","ddx"); }); usleep(500000); } if(!loaded(3)){ fprintf(stderr,"drive: the farm did not load\n"); main_do(^{[NSApp terminate:nil];}); return; } }
+        else if([c isEqual:@"continue"]){ int k=0; while(!loaded(3)&&k++<60){ if(k%10==1) main_do(^{ game_call("QuadrillionCarrots.UI","MenuScreen","dgp"); }); usleep(500000); } if(!loaded(3)){ fprintf(stderr,"drive: the farm did not load\n"); main_do(^{[NSApp terminate:nil];}); return; } }
         else if([c isEqual:@"wait"]) usleep(v[0]*1e6);
         else if([c isEqual:@"call"]&&a.count>3) main_do(^{ game_call([a[1] UTF8String],[a[2] UTF8String],[a[3] UTF8String]); });   // call <namespace> <class> <method>: on its first object
         else if([c isEqual:@"callon"]&&a.count>4) main_do(^{ static_call([a[1] UTF8String],[a[2] UTF8String],[a[3] UTF8String],[a[4] UTF8String]); });   // callon <namespace> <class> <static getter> <method>: QuadrillionCarrots Game get_World btg = autosave

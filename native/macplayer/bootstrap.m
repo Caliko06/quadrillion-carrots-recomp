@@ -54,6 +54,7 @@ static void log_pipelines(void){
 #include "pacing.h"
 #include "glass.h"
 #include "vquery.h"
+#include "gcboot.h"
 
 // The player variation has no MainMenu.nib. Bind Unity's own application and delegate, and give it a minimal menu
 // (without one, Cmd-Q does nothing).

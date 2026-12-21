@@ -56,4 +56,8 @@ python3 native/burst/burstlib.py && python3 native/macplayer/build.py --urp
 
 Las direcciones que dependen de la versión salen de `native/tools/guestaddr.py` por patrón de bytes. Si no encuentra
 exactamente una coincidencia, se detiene. El caché `build/macplayer` se mueve aparte antes de empezar.
+El nombre ofuscado de "Continuar" en el menú cambia con cada versión (`MenuScreen::dgp` en 27552034, `ddx` en 27417433):
+`native/tools/drive.m` lo usa para cargar la partida en las pruebas. Es el método que sale si no hay partida guardada
+y llama a `StartGameAsync` con modo 0; el que usa modo 1 es "Partida nueva".
+El recolector del juego queda apagado hasta el menú (`gcboot.h`). Sin eso, 27552034 falla al arrancar.
 Un shader con los mismos bytes da la misma conversión: 72 de 72 comparados entre 27417433 y 27552034.
