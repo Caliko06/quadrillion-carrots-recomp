@@ -121,7 +121,8 @@ static void game_call(const char *ns,const char *cls,const char *method){   // o
     size_t n; P *a=I("domain_get_assemblies")(I("domain_get")(),&n),k=0,o=0; for(size_t i=0;i<n;i++){ P im=I("assembly_get_image")(a[i]); if(!k) k=I("class_from_name")(im,ns,cls); if(!o) o=I("class_from_name")(im,"UnityEngine","Object"); }
     if(!k||!o) return; P ex=0,ty=I("type_get_object")(I("class_get_type")(k)),all=I("runtime_invoke")(I("class_get_method_from_name")(o,"FindObjectsOfTypeAll",1),0,(P[]){ty},&ex);
     if(!all||ex||!((unsigned(*)(P))dlsym(lib,"il2cpp_array_length"))(all)){ fprintf(stderr,"drive: no %s yet\n",cls); return; }
-    I("runtime_invoke")(I("class_get_method_from_name")(k,method,0),((P *)all)[4],0,&ex); fprintf(stderr,"drive: %s::%s%s\n",cls,method,ex?" threw":""); }
+    P m=I("class_get_method_from_name")(k,method,0); if(!m){ fprintf(stderr,"drive: no %s::%s, its name changes with each build (native/tools/methods.py)\n",cls,method); return; }
+    I("runtime_invoke")(m,((P *)all)[4],0,&ex); fprintf(stderr,"drive: %s::%s%s\n",cls,method,ex?" threw":""); }
 static void static_call(const char *ns,const char *cls,const char *getter,const char *method){   // for objects that are not UnityEngine.Object: reached through a static getter
     typedef void *P; void *lib=NULL; for(uint32_t i=0;i<_dyld_image_count();i++) if(strstr(_dyld_get_image_name(i),"GameAssembly.dylib")) lib=dlopen(_dyld_get_image_name(i),RTLD_NOLOAD|RTLD_NOW); if(!lib) return;
     size_t n; P *a=I("domain_get_assemblies")(I("domain_get")(),&n),k=0; for(size_t i=0;i<n&&!k;i++) k=I("class_from_name")(I("assembly_get_image")(a[i]),ns,cls);
@@ -168,6 +169,11 @@ static void play(NSArray *lines){
         else if([c isEqual:@"gc"]){ void *lib=NULL; for(uint32_t i=0;i<_dyld_image_count();i++) if(strstr(_dyld_get_image_name(i),"GameAssembly.dylib")) lib=dlopen(_dyld_get_image_name(i),RTLD_NOLOAD|RTLD_NOW);   // a full collection of the game's heap, timed
             void (*collect)(int)=lib?dlsym(lib,"il2cpp_gc_collect"):NULL; int64_t (*used)(void)=lib?dlsym(lib,"il2cpp_gc_get_used_size"):NULL;
             if(collect) main_do(^{ double t=CACurrentMediaTime(); collect(0); fprintf(stderr,"drive: gc %.1f ms, heap in use %.0f MB\n",(CACurrentMediaTime()-t)*1e3,used?used()/1e6:-1.); }); }
+        else if([c isEqual:@"gcstress"]){ void *lib=NULL; for(uint32_t i=0;i<_dyld_image_count();i++) if(strstr(_dyld_get_image_name(i),"GameAssembly.dylib")) lib=dlopen(_dyld_get_image_name(i),RTLD_NOLOAD|RTLD_NOW);   // gcstress <seconds>: one incremental collection after another, a slice every 4 ms
+            void (*start)(void)=lib?dlsym(lib,"il2cpp_gc_start_incremental_collection"):NULL; int (*little)(void)=lib?dlsym(lib,"il2cpp_gc_collect_a_little"):NULL; bool (*off)(void)=lib?dlsym(lib,"il2cpp_gc_is_disabled"):NULL;
+            if(!start||!little||!off){ fprintf(stderr,"drive: gcstress: no collector\n"); continue; }
+            __block int slices=0,cycles=0,going=0; double end=CACurrentMediaTime()+v[0]; while(CACurrentMediaTime()<end){ main_do(^{ if(!going){ start(); going=1; } slices++; if(!little()){ cycles++; going=0; } }); usleep(4000); }
+            fprintf(stderr,"drive: gcstress %d slices, %d cycles, collector disabled=%d\n",slices,cycles,off()); }
         else if([c isEqual:@"key"]){ main_do(^{key(v[0],YES);}); usleep(v[1]*1e6); main_do(^{key(v[0],NO);}); }
         else if([c isEqual:@"down"]||[c isEqual:@"up"]) main_do(^{key(v[0],[c isEqual:@"down"]);});
         else if([c isEqual:@"cursor"]) main_do(^{at=CGPointMake(v[0],v[1]); mouse(kCGEventMouseMoved,1,0,0);});

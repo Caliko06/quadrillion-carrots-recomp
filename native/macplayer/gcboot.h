@@ -2,7 +2,8 @@
 // In build 27552034 an incremental collection while the engine starts freed live objects: every System.Type made at start
 // ended up at one address ("class named 'System.Reflection.RuntimeFieldInfo' is not derived from ...") or the player
 // crashed (Air, 2026-12-21: 7 of 7 starts). Hidden by GC_DISABLE_INCREMENTAL=1, or by a first stack walk that takes
-// 300 ms (vquery.h made it short). Why is not known. From the menu on, 856 forced incremental cycles in the farm had no fault.
+// 300 ms (vquery.h made it short). Why is not known. With this file, 318 forced incremental cycles in the loaded farm had no
+// fault (Air); repeat it with native/tools/scripts/update.txt.
 // GC_DONT_GC is the collector's own switch: it starts its "do not collect" count at 1, il2cpp_gc_enable takes it to 0.
 // MAC_GCBOOT=0 leaves the collector on from the start.
 #include <dlfcn.h>

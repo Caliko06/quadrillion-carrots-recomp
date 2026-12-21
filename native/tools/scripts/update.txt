@@ -1,0 +1,17 @@
+scene 2
+wait 1
+shot menu
+continue
+wait 5
+shot farm
+gcstress 10
+look -900 60 1
+down 13
+wait 2
+up 13
+button 0 2
+gc
+wait 1
+shot end
+wait 1
+quit

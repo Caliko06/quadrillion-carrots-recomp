@@ -6,3 +6,4 @@ build/
 /compatibility/runtime/
 /compatibility/prefix/
 __pycache__/
+.DS_Store

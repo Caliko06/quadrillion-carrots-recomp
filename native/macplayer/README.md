@@ -52,12 +52,15 @@ DAISY_OMIT=unityplayer.dll DAISY_SRC_ONLY=1 native/build.sh      # sin el motor 
 (cd build/macshaders && ../shaders/venv/bin/python -I ../../native/shaders/update.py ../game-<id>/Quadrillion_Carrots_Data \
   "<app instalada>/Contents/Resources/Data" ../../game/Quadrillion_Carrots_Data merged)   # copia los shaders que no cambiaron
 python3 native/burst/burstlib.py && python3 native/macplayer/build.py --urp
+bash native/macplayer/abi.sh ../tools/methods.py && bash native/tools/drive.sh   # nombres de esta versión; pon el de "Continuar" en drive.m
+native/tools/airsync.sh upd && LAB=build/lab/upd native/air.sh --nosync <etiqueta> SCRIPT=update SECONDS_LIMIT=46   # prueba en el Air
+native/macplayer/install.sh   # respalda la partida, guarda la app anterior en aside/ e instala; --check compara sin tocar nada
 ```
 
 Las direcciones que dependen de la versión salen de `native/tools/guestaddr.py` por patrón de bytes. Si no encuentra
 exactamente una coincidencia, se detiene. El caché `build/macplayer` se mueve aparte antes de empezar.
 El nombre ofuscado de "Continuar" en el menú cambia con cada versión (`MenuScreen::dgp` en 27552034, `ddx` en 27417433):
-`native/tools/drive.m` lo usa para cargar la partida en las pruebas. Es el método que sale si no hay partida guardada
-y llama a `StartGameAsync` con modo 0; el que usa modo 1 es "Partida nueva".
+`native/tools/drive.m` lo usa para cargar la partida en las pruebas. Es el método sin parámetros que llama a
+`StartGameAsync` con modo 0 y no hace nada si no hay partida guardada; el que usa modo 1 es "Partida nueva" (`gamedis.py MenuScreen`).
 El recolector del juego queda apagado hasta el menú (`gcboot.h`). Sin eso, 27552034 falla al arrancar.
 Un shader con los mismos bytes da la misma conversión: 72 de 72 comparados entre 27417433 y 27552034.
