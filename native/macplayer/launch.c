@@ -14,6 +14,7 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
+#include <sys/sysctl.h>
 static char *join(const char *a,const char *b){char *r;asprintf(&r,"%s%s",a,b);return r;}
 static int dated(const struct dirent *d){return d->d_name[0]=='2' && strlen(d->d_name)==15;}
 // The log never makes the game wait for the disk. Unity, the lifted runtime and the bridge write stdout/stderr
@@ -70,11 +71,27 @@ int main(int argc,char **argv){
     if(more) insert=join(join(insert,":"),more);
     setenv("DYLD_INSERT_LIBRARIES",insert,1);
     char *player=join(contents,"/MacOS/UnityPlayer");
-    // Render at logical display resolution capped at 1080p for locked 60 fps with original 100% URP scale (no 4K/FSR tradeoff).
+    // Render at logical display resolution capped by Apple Silicon tier so M4 runs crisp 1080p while base M1/8GB stays 60 fps.
+    char brand[128] = ""; size_t bsz = sizeof brand;
+    sysctlbyname("machdep.cpu.brand_string", brand, &bsz, NULL, 0);
+    uint64_t memsize = 0; size_t msz = sizeof memsize;
+    sysctlbyname("hw.memsize", &memsize, &msz, NULL, 0);
+    const char *tier = getenv("MAC_TIER");
+    size_t cap_w = 1920;
+    int low_mem = (memsize > 0 && memsize <= (9ull << 30));
+    if (tier) {
+        if (!strcmp(tier, "m1")) { cap_w = 1280; low_mem = 1; }
+        else if (!strcmp(tier, "m2")) { cap_w = 1600; }
+    } else if (strstr(brand, "Apple M1") && !strstr(brand, "Pro") && !strstr(brand, "Max") && !strstr(brand, "Ultra")) {
+        cap_w = 1280;
+    } else if (strstr(brand, "Apple M2") && !strstr(brand, "Pro") && !strstr(brand, "Max") && !strstr(brand, "Ultra")) {
+        cap_w = 1600;
+    }
+    if (low_mem) { setenv("MAC_LOWMEM", "1", 0); if (cap_w > 1280) cap_w = 1280; }
     CGDisplayModeRef mode=CGDisplayCopyDisplayMode(CGMainDisplayID()); char width[16],height[16];
-    size_t w=mode?CGDisplayModeGetWidth(mode):1920, h=mode?CGDisplayModeGetHeight(mode):1080;
+    size_t w=mode?CGDisplayModeGetWidth(mode):cap_w, h=mode?CGDisplayModeGetHeight(mode):(cap_w*9/16);
     if(mode) CGDisplayModeRelease(mode);
-    if(w>1920){ h=(h*1920)/w; w=1920; }
+    if(w>cap_w){ h=(h*cap_w)/w; w=cap_w; }
     snprintf(width,sizeof width,"%zu",w);
     snprintf(height,sizeof height,"%zu",h);
     char *fixed[]={player,"-logFile",log_pump(log)?"-":(char *)log,"-force-metal","-disable-crash-handler",

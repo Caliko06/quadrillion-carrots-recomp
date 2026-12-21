@@ -39,6 +39,7 @@ static void vq_thunk(void *cpu){
 }
 static void vq_image(const struct mach_header *h,intptr_t slide){
     Dl_info d; if(!dladdr(h,&d)||!d.dli_fname||!strstr(d.dli_fname,"/GameAssembly.dylib")) return;
+    if(box.h) box.h->game=(uint64_t)h;
     unsigned long n=0; vq_thunk_t *t=(vq_thunk_t *)getsectiondata((const struct mach_header_64 *)h,"__DATA","a64thk",&n);
     for(unsigned long k=0;t&&k<n/sizeof *t;k++) if(t[k].name&&!strcmp(t[k].name,"w_KERNEL32_VirtualQuery")){ vq_original=t[k].thunk; t[k].thunk=vq_thunk; return; }
     fprintf(stderr,"macplayer: VirtualQuery entry not found, left as it was\n");

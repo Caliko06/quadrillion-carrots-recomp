@@ -16,7 +16,7 @@ def load(path):
     for k in range(max(0,ne-EVENTS),ne):
         o=16384+FRAMES*64+k%EVENTS*64; t,n,kind,count=struct.unpack_from('<dIHH',m,o); b=m[o+16:o+64]; events.append((t,n,kind,count,b))
     events.sort(key=lambda e:e[0])
-    return dict(pid=pid,wall=wall,up=up,period=period or 1/60,clean=clean,beat=beat,unity=unity,frames=frames,events=events)
+    return dict(pid=pid,wall=wall,up=up,period=period or 1/60,clean=clean,beat=beat,unity=unity,game=game,frames=frames,events=events)
 def describe(kind,count,b):
     f=struct.unpack('<12f',b); i=struct.unpack('<12i',b); x=f' x{count}' if count>1 else ''
     return {1:lambda:f'key {KEYS.get(i[0],i[0])} {"down" if i[1] else "up"}',2:lambda:f'mouse {i[0]} {"down" if i[1] else "up"} at {f[2]:.2f},{f[3]:.2f}',3:lambda:f'wheel {f[0]:+.1f}',
@@ -24,7 +24,11 @@ def describe(kind,count,b):
         8:lambda:f'flicker: {count} of 2304 spots, {f[0]*100:.0f} % at {f[1]:.2f},{f[2]:.2f}',9:lambda:f'game saved, {i[0]} bytes',10:lambda:f'memory {f[0]:.0f} MB',12:lambda:f'GPU busy {f[0]:.0f} % (renderer {f[1]:.0f}, tiler {f[2]:.0f}); game CPU {f[3]:.2f} W (P cores {f[4]:.2f}), task {f[5]:.2f} W, GPU {f[6]:.0f} ms/s'}.get(kind,lambda:'')()
 def symbols(s,tops):
     """addresses of the stalls -> function names; the player must still be the same build"""
-    lib=next((p for p in (ROOT/'native/build/mac/Quadrillion Carrots.app',ROOT/'build/macplayer/UnityPlayer.app') if p.exists()),None)
+    lib=next((p for p in (
+        ROOT/'native/build/mac/Quadrillion Carrots.app',
+        ROOT/'build/macplayer/UnityPlayer.app',
+        pathlib.Path.home()/'Library/Application Support/QuadrillionCarrots-Mac/Quadrillion Carrots.app',
+    ) if p.exists()),None)
     if not lib or not s['unity']: return {}
     dy=lib/'Contents/Frameworks/UnityPlayer.dylib'; a=[x for x in tops if 0<=x-s['unity']<0x4000000]
     if not a: return {}

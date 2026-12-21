@@ -48,6 +48,9 @@ static void log_pipelines(void){
 }
 
 #include <os/lock.h>
+#include <dlfcn.h>
+#include "blackbox.h"
+#include "burstsym.h"
 #include "shadercache.h"
 #include "metalopt.h"
 #include "input.h"
@@ -55,6 +58,40 @@ static void log_pipelines(void){
 #include "glass.h"
 #include "vquery.h"
 #include "gcboot.h"
+
+// Optional 8 GB Mac RAM saver (only when MAC_LOWMEM=1, set by launch.c on <=8 GB Macs):
+// lowers texture mipmap limit by 1 (saves ~1.5-2 GB IOAccelerator VRAM) and enables texture streaming.
+static void apply_lowmem_tier(void) {
+    if (!getenv("MAC_LOWMEM")) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        void *lib = NULL;
+        for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+            const char *n = _dyld_get_image_name(i);
+            if (n && strstr(n, "GameAssembly.dylib")) { lib = dlopen(n, RTLD_NOLOAD | RTLD_NOW); break; }
+        }
+        if (!lib) return;
+        typedef void *P;
+        P (*dom_get)(void) = dlsym(lib, "il2cpp_domain_get");
+        P *(*dom_as)(P, size_t *) = dlsym(lib, "il2cpp_domain_get_assemblies");
+        P (*as_img)(P) = dlsym(lib, "il2cpp_assembly_get_image");
+        P (*cls_name)(P, const char *, const char *) = dlsym(lib, "il2cpp_class_from_name");
+        P (*meth_name)(P, const char *, int) = dlsym(lib, "il2cpp_class_get_method_from_name");
+        P (*inv)(P, P, P *, P *) = dlsym(lib, "il2cpp_runtime_invoke");
+        if (!dom_get || !dom_as || !as_img || !cls_name || !meth_name || !inv) return;
+        P dom = dom_get(); size_t na = 0;
+        P *as = dom_as(dom, &na), qs = 0;
+        for (size_t i = 0; i < na && !qs; i++) qs = cls_name(as_img(as[i]), "UnityEngine", "QualitySettings");
+        if (qs) {
+            P m1 = meth_name(qs, "set_globalTextureMipmapLimit", 1);
+            int lim = 1; P ex = 0;
+            if (m1) inv(m1, 0, (P[]){&lim}, &ex);
+            P m2 = meth_name(qs, "set_streamingMipmapsActive", 1);
+            uint8_t on = 1; ex = 0;
+            if (m2) inv(m2, 0, (P[]){&on}, &ex);
+            fprintf(stderr, "macplayer: low-memory tier applied (globalTextureMipmapLimit=1, streamingMipmapsActive=1)\n");
+        }
+    });
+}
 
 // The player variation has no MainMenu.nib. Bind Unity's own application and delegate, and give it a minimal menu
 // (without one, Cmd-Q does nothing).
@@ -74,15 +111,17 @@ static int launch(int argc,const char **argv){
         [bar addItem:item];
         app.mainMenu=bar;
         box_install();
+        burstsym_install();
         input_install();
         id<MTLDevice> gpu=MTLCreateSystemDefaultDevice();
         if(!getenv("MAC_NOSHADERCACHE")) shaders_install(gpu,[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"Shaders"]);
         id<MTLCommandBuffer> sample=[[gpu newCommandQueue] commandBuffer];
-        if(!getenv("MAC_NOMETALOPT")) metalopt_install(gpu);
+        if(!getenv("MAC_NOMETALOPT")) metalopt_install(gpu,sample);
         box_cbtrace(sample);
         glass_install(sample);   // before pacing: pacing wraps its present
         pacing_install(sample,glass.link_hooked);
         if(getenv("MAC_PSO")) log_pipelines();
+        apply_lowmem_tier();
         [app run];
     }
     return 0;

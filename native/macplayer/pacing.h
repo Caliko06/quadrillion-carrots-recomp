@@ -4,7 +4,7 @@
 // late although the GPU finished them in time, one is not presented: the next takes its place on the glass, nothing is
 // held, and the delay is gone.
 #import <QuartzCore/QuartzCore.h>
-#include "blackbox.h"
+// blackbox.h is included first by bootstrap.m
 #define PACE_N 16
 typedef struct {void *drawable; double start,target; int n;} PaceFrame;
 static struct {
@@ -71,5 +71,5 @@ static void pacing_install(id<MTLCommandBuffer> sample,BOOL glass_on){
     }),method_getTypeEncoding(m));
     Class c=object_getClass(sample); SEL p=@selector(presentDrawable:); Method pm=class_getInstanceMethod(c,p); present=method_getImplementation(pm);
     class_replaceMethod(c,p,imp_implementationWithBlock(^(id b,id d){ pace_present(b,d,^{((void(*)(id,SEL,id))present)(b,p,d);}); }),method_getTypeEncoding(pm));
-    atexit_b(^{fprintf(stderr,"macplayer: frames %d, skipped to empty the queue %d\n",pace.n,pace.dropped);});
+    box_on_exit(^{fprintf(stderr,"macplayer: frames %d, skipped to empty the queue %d\n",pace.n,pace.dropped);});
 }

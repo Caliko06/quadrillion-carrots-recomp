@@ -49,5 +49,5 @@ static void input_install(void){
     #define HOOK(var,sel,fn) var=(void *)method_setImplementation(class_getInstanceMethod(NSEvent.class,@selector(sel)),(IMP)fn)
     HOOK(mouse.dx,deltaX,counts_x); HOOK(mouse.dy,deltaY,counts_y); HOOK(mouse.sy,scrollingDeltaY,notches);
     #undef HOOK
-    atexit_b(^{fprintf(stderr,"macplayer: mouse events %u, counts %.0f %.0f\n",mouse.events,mouse.x,mouse.y);});
+    box_on_exit(^{fprintf(stderr,"macplayer: mouse events %u, counts %.0f %.0f\n",mouse.events,mouse.x,mouse.y);});
 }

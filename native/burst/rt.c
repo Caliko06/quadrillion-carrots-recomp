@@ -20,10 +20,14 @@ static void load(void){
     memcpy(p,burst_image,burst_img_size); g_img=(u64)p; trace=getenv("BURST_TRACE")!=0;
 }
 static pthread_once_t once=PTHREAD_ONCE_INIT;
-static void (*fn_at(u32 rva))(C*){
+static __thread u32 last_rva; static __thread void (*last_fn)(C*);
+static inline void (*fn_at(u32 rva))(C*){
+    if(__builtin_expect(last_fn && last_rva==rva, 1)) return last_fn;
     unsigned lo=0,hi=burst_nfns;
     while(lo<hi){ unsigned m=(lo+hi)/2; if(burst_fns[m].rva<rva) lo=m+1; else hi=m; }
-    return lo<burst_nfns && burst_fns[lo].rva==rva ? burst_fns[lo].fn : 0;
+    void (*f)(C*) = (lo<burst_nfns && burst_fns[lo].rva==rva) ? burst_fns[lo].fn : 0;
+    if(f){ last_rva=rva; last_fn=f; }
+    return f;
 }
 void lift_trap(C *c,u32 a){ fprintf(stderr,"burst: stopped at %#x (rsp %llx)\n",a,c->r[4]); abort(); }
 // engine functions by address, from the resolver; written while initializing, read afterwards
@@ -87,8 +91,9 @@ u64 burst_enter(u32 rva,u64 a0,u64 a1,u64 a2,u64 a3,u64 a4,u64 a5,u64 a6,u64 a7)
     if(active) sp=active->r[4]-0x400;   // called back from an engine function this thread is running for the library
     else { if(!stack){ stack=mmap(0,16<<20,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0); if(stack==MAP_FAILED) abort(); } sp=(u64)stack+(16<<20); }
     sp=(sp&~15ull)-0x80+8;   // at entry rsp is 8 past 16, [rsp] the return address, [rsp+0x28...] the fifth argument on
-    C c; memset(&c,0,sizeof c);
-    c.r[1]=a0; c.r[2]=a1; c.r[8]=a2; c.r[9]=a3; c.r[4]=sp;
+    C c;
+    c.r[0]=0; c.r[1]=a0; c.r[2]=a1; c.r[8]=a2; c.r[9]=a3; c.r[4]=sp;
+    c.r[3]=c.r[5]=c.r[6]=c.r[7]=c.r[10]=c.r[11]=c.r[12]=c.r[13]=c.r[14]=c.r[15]=0;
     M64(sp)=0; M64(sp+0x28)=a4; M64(sp+0x30)=a5; M64(sp+0x38)=a6; M64(sp+0x40)=a7;
     C *up=active; active=&c; f(&c); active=up;
     return c.r[0];

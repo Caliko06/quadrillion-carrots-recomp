@@ -17,6 +17,20 @@ typedef struct {char magic[8]; uint32_t version,pid; double wall,uptime,period; 
 enum {BOX_KEY=1,BOX_BUTTON,BOX_WHEEL,BOX_FOCUS,BOX_ENGINE,BOX_STALL,BOX_STACK,BOX_FLICKER,BOX_SAVE,BOX_MEMORY,BOX_TEXT,BOX_GPU,BOX_CB};
 static struct {BoxHeader *h; BoxFrame *f; BoxEvent *e; _Atomic double begun; _Atomic uint32_t now; _Atomic int busy,focus; double mx,my; thread_t main;} box;
 _Static_assert(sizeof(BoxFrame)==64 && sizeof(BoxEvent)==64,"session.py reads this");
+// Exit callbacks that still run when Unity quits via _exit() (bypassing atexit_b).
+static void (^box_exit_fns[12])(void);
+static _Atomic int box_exit_n, box_exited;
+static void box_on_exit(void (^b)(void)){
+    if(!b) return;
+    int i=atomic_fetch_add(&box_exit_n,1);
+    if(i<12) box_exit_fns[i]=[b copy];
+}
+static void box_run_exits(void){
+    if(atomic_exchange(&box_exited,1)) return;
+    int n=atomic_load(&box_exit_n); if(n>12) n=12;
+    for(int i=0;i<n;i++) if(box_exit_fns[i]) box_exit_fns[i]();
+    fflush(stderr); fflush(stdout);
+}
 static BoxEvent *box_event(int kind){
     if(!box.h) return NULL;
     BoxEvent *e=&box.e[atomic_fetch_add(&box.h->events,1)%BOX_EVENTS]; memset(e,0,sizeof *e);
@@ -136,17 +150,19 @@ static void box_install(void){
     size_t size=16384+(size_t)BOX_FRAMES*64+(size_t)BOX_EVENTS*64; int fd=open(p,O_RDWR|O_CREAT|O_TRUNC,0644); if(fd<0||ftruncate(fd,size)) return;
     char *m=mmap(NULL,size,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0); close(fd); if(m==MAP_FAILED) return;
     BoxHeader *h=(void *)m; memcpy(h->magic,"CARROTS",8); h->version=1; h->pid=getpid(); h->wall=NSDate.date.timeIntervalSince1970; h->uptime=CACurrentMediaTime();
-    for(uint32_t i=0;i<_dyld_image_count();i++){ const char *n=_dyld_get_image_name(i); if(strstr(n,"/UnityPlayer.dylib")) h->unity=(uint64_t)_dyld_get_image_header(i); }
+    for(uint32_t i=0;i<_dyld_image_count();i++){ const char *n=_dyld_get_image_name(i);
+        if(strstr(n,"/UnityPlayer.dylib")) h->unity=(uint64_t)_dyld_get_image_header(i);
+        else if(strstr(n,"/GameAssembly.dylib")) h->game=(uint64_t)_dyld_get_image_header(i); }
     box.f=(void *)(m+16384); box.e=(void *)(m+16384+(size_t)BOX_FRAMES*64); box.main=mach_thread_self(); box.h=h;
     static void (*send)(id,SEL,id); Method q=class_getInstanceMethod(NSApp.class,@selector(sendEvent:)); send=(void *)method_getImplementation(q);
     class_replaceMethod(NSApp.class,@selector(sendEvent:),imp_implementationWithBlock(^(id a,NSEvent *v){ box_input(v); send(a,@selector(sendEvent:),v); }),method_getTypeEncoding(q));
     for(int on=0;on<2;on++) [NSNotificationCenter.defaultCenter addObserverForName:on?NSApplicationDidBecomeActiveNotification:NSApplicationDidResignActiveNotification object:nil queue:nil usingBlock:^(NSNotification *z){ BoxEvent *e=box_event(BOX_FOCUS); e->i[0]=on; }];
-    [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillTerminateNotification object:nil queue:nil usingBlock:^(NSNotification *z){ box.h->clean=1; }];
-    atexit_b(^{ box.h->clean=1; });
+    [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillTerminateNotification object:nil queue:nil usingBlock:^(NSNotification *z){ box.h->clean=1; box_run_exits(); }];
+    atexit_b(^{ box.h->clean=1; box_run_exits(); });
     pthread_t t; pthread_create(&t,NULL,box_watch,NULL);
 }
 // Unity's quit ends in _exit, past atexit: the session still ended cleanly.
-static void box_exit(int c){ if(box.h) box.h->clean=1; _exit(c); }
+static void box_exit(int c){ if(box.h) box.h->clean=1; box_run_exits(); _exit(c); }
 __attribute__((used,section("__DATA,__interpose"))) static const struct {void *replacement,*original;} box_exit_interpose={box_exit,_exit};
 // MAC_CBTRACE=1 (lab): every command buffer's commit, GPU start and GPU end. Where no buffer is on the GPU, the GPU is idle;
 // a buffer committed after that idle began means the CPU was late, one committed before means it waited on something else.

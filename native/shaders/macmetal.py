@@ -112,6 +112,8 @@ def translate(code, kind, res):
         text, bind = dxbc.rewrite(code, FUNC)
     except dxbc.Bad as e:
         raise Unsupported(str(e))
+    if kind == 'vs':
+        text = text.replace('[[position]]', '[[position, invariant]]')
     if bind.get('lens', -1) >= 0: raise Unsupported('buffer length table')
     plan = buffer_plan(res)
     used = Counter()
