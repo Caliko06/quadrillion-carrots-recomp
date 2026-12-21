@@ -27,10 +27,14 @@ def main(folder, percent, kind):
     folder, percent = Path(folder), int(percent)
     assert 50 <= percent <= 100 and percent % 5 == 0
     res = folder / 'resources.assets'; data = res.read_bytes()
-    # The four-preset list is the only one whose High entry starts AAQuality, AntiAliasingType.
-    high = only(data, text('High') + text('GUID:0b21f78433a545d4995764ac9bfa97cc'), 'High preset')
-    while data.find(text('AntiAliasingType'), high, high + 80) < 0: high = only(data, text('High') + text('GUID:0b21f78433a545d4995764ac9bfa97cc'), 'High preset', high)
-    at = only(data, text('RenderScale'), 'RenderScale', high)
+    # Of the lists with a High entry, the desktop presets are the one that sets RenderScale and not ProbeLeakReduction (handhelds do).
+    name = text('High') + text('GUID:0b21f78433a545d4995764ac9bfa97cc'); hits = []; high = data.find(name)
+    while high >= 0:
+        entry = data[high:high + 0x180]; at = entry.find(text('RenderScale'))
+        if at >= 0 and entry.find(text('AOQuality')) >= 0 and entry.find(text('ProbeLeakReduction')) < 0: hits.append(high + at + len(text('RenderScale')))
+        high = data.find(name, high + 1)
+    assert len(hits) == 1, f'High preset: {len(hits)} matches'
+    at = hits[0]
     print('render scale', write(res, at, percent // 5 - 10) * 5 + 50, '->', percent)
     ggm = folder / 'globalgamemanagers.assets'; data = ggm.read_bytes()
     at = only(data, text('PC_RPAsset'), 'PC_RPAsset') - 44 + 0x84

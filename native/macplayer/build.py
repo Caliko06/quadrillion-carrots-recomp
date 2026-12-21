@@ -26,8 +26,17 @@ if not app.exists():
     run('cp','-c',out/'stock/Resources/unity default resources',out/'resources.tmp')
     (out/'resources.tmp').replace(data/'Resources/unity default resources')
 run(root/'build/shaders/venv/bin/python',here/'metal.py',*sys.argv[1:])
-run(sys.executable,here/'picture.py',data,'100','auto')   # the original picture. 50 fsr: the scene at half size per side, 32 -> 59 fps at 4K on a base M4, softer foliage
-run(sys.executable,here/'shadowmap.py',data,'2048')   # see shadowmap.py: the leaves' shadows halve the GPU frame at 4096
+# The converted shaders (native/shaders: macmetal.py, or update.py from the previous build). The engine's own default
+# resources stay the official Mac player's.
+merged = root/'build/macshaders/merged'
+for f in sorted(p for p in merged.rglob('*') if p.is_file() and p.name!='unity default resources'):
+    run('cp','-c',f,out/'asset.tmp'); (out/'asset.tmp').replace(data/f.relative_to(merged))
+plugins = contents/'PlugIns'; plugins.mkdir(exist_ok=True)
+run('cp','-c',root/'build/burst/lib_burst_generated.bundle',plugins)
+if not (plugins/'lib_burst_generated.dylib').is_symlink(): (plugins/'lib_burst_generated.dylib').symlink_to('lib_burst_generated.bundle')
+clone(root/'build/shadercache',contents/'Resources/Shaders')   # shadercache.h: keyed by the source, so a previous build's still serves
+run(sys.executable,here/'picture.py',data,'100','linear')   # the original picture (the game ships linear since build 27552034). 50 fsr: the scene at half size per side, 32 -> 59 fps at 4K on a base M4, softer foliage
+run(sys.executable,here/'shadowmap.py',data,'1024')   # see shadowmap.py; 1024 is what the installed app has since 2026-12-19 (59.7 fps against 53.1 at 2048)
 guest.mkdir(exist_ok=True)
 for name in ['GameAssembly.dll','baselib.dll']:
     clone(root/'game'/name,guest/name)
@@ -36,6 +45,7 @@ if not (guest/'Quadrillion_Carrots_Data').exists():
 save = guest/'AppData/OWN IT SOLUTIONS/Quadrillion Carrots'
 save.parent.mkdir(parents=True,exist_ok=True)
 clone(root/'build/save-backup', save)
+run(sys.executable,here.parent/'tools/guestaddr.py')   # guest.h, for vquery.h
 local = out/'home/Library/Application Support/OWN IT SOLUTIONS/Quadrillion Carrots'
 local.mkdir(parents=True, exist_ok=True)
 for folder in ('Game','Platform'):

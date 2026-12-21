@@ -28,11 +28,13 @@ def patch(path, find, size):
 def high_level(data):
     # High is the only level with 4 cascades and main light shadows on (2); its name sits just before the fields.
     hits = []
-    for at in range(0, len(data) - 32, 4):
-        dist, cas, soft, sq, mls, res, als, ares = struct.unpack_from('<fiiiiiii', data, at)
-        if cas == 4 and soft in (0, 1) and sq in (0, 1, 2, 3) and mls == 2 and res in SIZES and als in (0, 1, 2) \
-                and ares in SIZES and 1 <= dist <= 5000 and data.rfind(b'\x04\0\0\0High', at - 0x60, at) >= 0:
-            hits.append(at + 20)
+    for at in range(0, len(data) - 36, 4):
+        dist, cas, soft, sq = struct.unpack_from('<fiii', data, at)
+        if not (cas == 4 and soft in (0, 1) and sq in (0, 1, 2, 3) and 1 <= dist <= 5000): continue
+        for extra in (0, 4):   # game build 27552034 has one more field (1) after SoftShadowQuality
+            mls, res, als, ares = struct.unpack_from('<iiii', data, at + 16 + extra)
+            if mls == 2 and res in SIZES and als in (0, 1, 2) and ares in SIZES and data.rfind(b'\x04\0\0\0High', at - 0x60, at) >= 0:
+                hits.append(at + 20 + extra)
     assert len(hits) == 1, f'High shadow level: {len(hits)} matches'
     return hits[0]
 

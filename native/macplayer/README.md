@@ -42,3 +42,18 @@ El juego genera 19 campos, pero ambas capturas son magenta uniforme. Para evalua
 otra conversión de shaders, usa la carpeta de datos clonada en
 `build/macplayer/UnityPlayer.app/Contents/Resources/Data`. Conserva el
 `globalgamemanagers` ajustado y los `Resources/unity default resources` de Mac.
+
+## Actualizar a una versión nueva del juego
+
+Con la versión anterior en `build/game-<id>` y la nueva en `game/` (la app instalada tiene los shaders ya convertidos):
+
+```sh
+DAISY_OMIT=unityplayer.dll DAISY_SRC_ONLY=1 native/build.sh      # sin el motor de Windows, que este reproductor no usa
+(cd build/macshaders && ../shaders/venv/bin/python -I ../../native/shaders/update.py ../game-<id>/Quadrillion_Carrots_Data \
+  "<app instalada>/Contents/Resources/Data" ../../game/Quadrillion_Carrots_Data merged)   # copia los shaders que no cambiaron
+python3 native/burst/burstlib.py && python3 native/macplayer/build.py --urp
+```
+
+Las direcciones que dependen de la versión salen de `native/tools/guestaddr.py` por patrón de bytes. Si no encuentra
+exactamente una coincidencia, se detiene. El caché `build/macplayer` se mueve aparte antes de empezar.
+Un shader con los mismos bytes da la misma conversión: 72 de 72 comparados entre 27417433 y 27552034.

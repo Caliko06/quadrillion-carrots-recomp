@@ -7,14 +7,14 @@ by icall name; those names are called with their IL2CPP signatures (methods.txt,
 floats and bytes land where AAPCS64 wants them. The SSE2 variant is used (the CPU level probe answers 2)."""
 import sys, os, re, struct, subprocess, collections, pefile
 here = os.path.dirname(os.path.abspath(__file__)); root = os.path.dirname(os.path.dirname(here))
-sys.path.insert(0, root + '/native/tools'); from lift import Image, Fn, Unsup
+sys.path.insert(0, root + '/native/tools'); from lift import Image, Fn, Unsup; import guestaddr
 from capstone.x86 import X86_REG_RIP
 DLL = root + '/game/Quadrillion_Carrots_Data/Plugins/x86_64/lib_burst_generated.dll'
-METHODS = sys.argv[1] if len(sys.argv) > 1 else '/tmp/claude-501/qc/build/macplayer/methods.txt'
+METHODS = sys.argv[1] if len(sys.argv) > 1 else root + '/build/macplayer/methods.txt'
 out = root + '/build/burst'; os.makedirs(out, exist_ok=True)
 im = Image(DLL); pe = pefile.PE(DLL)
 ex = {s.name.decode(): s.address for s in pe.DIRECTORY_ENTRY_EXPORT.symbols}
-LEVEL = 0x136e00   # returns the CPU feature level: 6/7 picks the AVX2 code, anything else SSE2
+LEVEL = guestaddr.find(DLL, guestaddr.BURST_LEVEL)   # returns the CPU feature level: 6/7 picks the AVX2 code, anything else SSE2
 # every function the exception directory names, the AVX2 ones included (unliftable ones become traps; never reached)
 starts = sorted({f[0] for f, ch in zip(im.fn, im.chained) if not ch})
 src = {}; bad = collections.Counter(); trap = []; taken = set()

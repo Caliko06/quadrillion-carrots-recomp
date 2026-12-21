@@ -1,5 +1,5 @@
 diff --git a/pe2mac/lift_a64.py b/pe2mac/lift_a64.py
-index 7533e9f..c70a6cb 100644
+index 7533e9f..f78d6ec 100644
 --- a/pe2mac/lift_a64.py
 +++ b/pe2mac/lift_a64.py
 @@ -113,6 +113,20 @@ class MemPart:
@@ -283,7 +283,183 @@ index 7533e9f..c70a6cb 100644
          # exception scopes (__C_specific_handler's table in each function's unwind data): the filter and the place
          # an __except continues are reached only through the table, so they are entries too
          for b, e, u in ([struct.unpack_from('<III', pe.img, pr + 12 * k) for k in range(psz // 12)] if pr else []):
-@@ -2625,7 +2739,10 @@ ATOMIC_RMW = {'add', 'sub', 'and', 'or', 'xor', 'adc', 'sbb', 'inc', 'dec', 'neg
+@@ -2503,6 +2617,10 @@ class Disc64:
+             if not new: break
+             self.entries.update(new)
+             for t in new: self.decode(t)
++        if os.environ.get('DAISY_A64_ENTRIES'):   # code starts found another way: one RVA in hex per line, a reason after it
++            new = {int(l.split()[0], 16) for l in open(os.environ['DAISY_A64_ENTRIES']) if l.strip()} - self.entries
++            self.entries.update(new)
++            for t in new: self.decode(t)
+         # switch tables: their case blocks are reached only through the table, so each case is an entry (a case after
+         # padding is otherwise not a block start, and the indirect jump finds no code there)
+         for _ in range(4):
+@@ -2513,6 +2631,18 @@ class Disc64:
+         # an int3 run between functions is padding the sweep decoded; it is still lifted (it traps if reached)
+         self.stats = dict(functions=len(funcs), relocs=len(relocs), cases=len(self.cases))
+ 
++    def backs(self, r, k, order):
++        """what may run before the jump at r, latest first: the decoded instructions in address order, and the runs that
++        end exactly where the next begins. Decoding from a wrong address leaves instructions overlapping the real ones,
++        and a stray ret, call or jmp among them hid the table (Carrots 27552034, 0x3be3bd: a case was never lifted)"""
++        ins = self.insns; yield [ins[order[j]] for j in range(max(0, k - 12), k)][::-1]
++        done = 0; work = [(r, [])]
++        while work and done < 32:
++            at, run = work.pop()
++            prev = [p for p in range(at - 1, at - 16, -1) if p in ins and p + ins[p].size == at] if len(run) < 12 else []
++            if not prev: done += 1; yield run
++            work += [(p, run + [ins[p]]) for p in prev]
++
+     def jump_tables(self):
+         """the case targets of every `jmp reg` that reads a table of 32-bit offsets. Two shapes:
+            gcc/clang  lea rB, [rip + T]; movsxd rX, dword ptr [rB + rI*4]; add rX, rB; jmp rX    (target = T + entry)
+@@ -2545,75 +2675,76 @@ class Disc64:
+         for r in order:
+             i = ins[r]
+             if flow_mn(i.mnemonic) != 'jmp' or i.operands[0].type != X.X86_OP_REG: continue
+-            jr = i.operands[0].reg; k = at[r]; back = [ins[order[j]] for j in range(max(0, k - 12), k)][::-1]
+-            lea = {}; load = None; bound = None
+-            for b in back:
+-                ops = b.operands
+-                if b.mnemonic == 'lea' and ops[1].type == X.X86_OP_MEM and ops[1].mem.base == X.X86_REG_RIP:
+-                    lea.setdefault(ops[0].reg, b.address + b.size + ops[1].mem.disp - base)
+-                elif load is None and b.mnemonic in ('movsxd', 'mov') and len(ops) == 2 and ops[1].type == X.X86_OP_MEM \
+-                        and ops[1].mem.scale == 4 and ops[1].size == 4 and ops[1].mem.index:
+-                    load = (ops[1].mem.base, ops[1].mem.index, ops[1].mem.disp, b.mnemonic, b)
+-                elif load and bound is None and b.mnemonic == 'cmp' and ops[1].type == X.X86_OP_IMM:
+-                    bound = ops[1].imm + 1
+-                if b.mnemonic in ('ret', 'call') or (flow_mn(b.mnemonic) == 'jmp' and b is not i): break
+-            if load and load[0] not in lea:
+-                # the base can be loaded once at the top of the function (hoisted out of a loop): the last lea of that
+-                # register from the function's start to the jump. A big function can be split into several unwind
+-                # entries (sqlite3.exe's interpreter loop: the switch sits in a later piece, the lea in the first), so
+-                # pieces that follow on from the previous one without a ret or jmp between them count as one function.
+-                f0 = func_of(r)
+-                for _ in range(8):
+-                    if not f0 or f0[0] not in at or not at[f0[0]]: break
+-                    pv = ins[order[at[f0[0]] - 1]]
+-                    if pv.mnemonic in ('ret', 'int3') or flow_mn(pv.mnemonic) == 'jmp': break
+-                    g = func_of(order[at[f0[0]] - 1])
+-                    if not g or g[0] >= f0[0]: break
+-                    f0 = (g[0], f0[1])
+-                # a piece split off by the compiler names its parent in its unwind data (chained unwind info): the
+-                # piece after an epilogue ends in ret, so the walk above stops there (Qt5Gui's QTransform::mapRect: a
+-                # switch in the third piece, its lea rdx, [ImageBase] in the first, and a case jumped to unlifted code)
+-                for _ in range(8):
+-                    u = uwof.get(f0[0]) if f0 else None
+-                    if not u or u + 4 > len(pe.img) or not (pe.img[u] >> 3) & 4: break
+-                    q = u + 4 + 2 * ((pe.img[u + 2] + 1) & ~1)
+-                    if q + 12 > len(pe.img): break
+-                    pb = struct.unpack_from('<I', pe.img, q)[0]
+-                    if not pb < f0[0]: break
+-                    f0 = (pb, f0[1])
+-                for j in range(k - 1, -1, -1):
+-                    q = ins[order[j]]
+-                    if f0 and order[j] < f0[0]: break
+-                    if not f0 and k - j > 400: break
+-                    if q.mnemonic == 'lea' and q.operands[0].reg == load[0] and q.operands[1].type == X.X86_OP_MEM \
+-                            and q.operands[1].mem.base == X.X86_REG_RIP:
+-                        lea[load[0]] = q.address + q.size + q.operands[1].mem.disp - base; break
+-            if not load or load[0] not in lea: continue
+-            if bound is None:
+-                # no compare guards it when the index can only be small: CPython's opcode switch (python312.dll) indexes
+-                # its 256-entry table with movzx ecx, bl. The last write of the index register sets the length; without
+-                # it the walk stopped at the first case outside this unwind piece (36 of 191 cases, a jump to unlifted code)
+-                fam = lambda rg: re.sub(r'^[re]|[xlhdwb]$|[dwb]$', '', i.reg_name(rg)) if rg else ''
+-                ix = fam(load[1])
+-                k0 = at.get(load[4].address - base, k)   # from the table load back: the index is often reused after it
+-                for j in range(k0 - 1, max(-1, k0 - 48), -1):
+-                    q = ins[order[j]]; qo = q.operands
+-                    if flow_mn(q.mnemonic) == 'jmp' or q.mnemonic in ('ret', 'call'): break
+-                    if not qo or qo[0].type != X.X86_OP_REG or fam(qo[0].reg) != ix: continue
+-                    if q.mnemonic == 'movzx' and len(qo) == 2: bound = 256 if qo[1].size == 1 else 4096
+-                    elif q.mnemonic == 'and' and len(qo) == 2 and qo[1].type == X.X86_OP_IMM and 0 <= qo[1].imm < 4096: bound = qo[1].imm + 1
+-                    elif q.mnemonic in ('cmp', 'test'): continue
+-                    break
+-            rb = lea[load[0]]
+-            if load[3] == 'movsxd' and not load[2]: tab, rel = rb, rb          # entries relative to the table
+-            elif load[3] == 'mov' and rb == 0: tab, rel = load[2], 0           # image-relative entries (rB = ImageBase)
+-            else: continue
+-            f = func_of(r); n = bound if bound and 0 < bound <= 4096 else 4096
+-            for e in range(n):
+-                if not 0 <= tab + 4 * e <= len(pe.img) - 4: break
+-                v = struct.unpack_from('<i', pe.img, tab + 4 * e)[0]; t = (rel + v) & 0xffffffff
+-                if not self.in_code(t) or (not bound and (not f or not f[0] <= t < f[1])): break
+-                out.add(t); self.cases.add(t)
++            jr = i.operands[0].reg; k = at[r]
++            for back in self.backs(r, k, order):
++                lea = {}; load = None; bound = None
++                for b in back:
++                    ops = b.operands
++                    if b.mnemonic == 'lea' and ops[1].type == X.X86_OP_MEM and ops[1].mem.base == X.X86_REG_RIP:
++                        lea.setdefault(ops[0].reg, b.address + b.size + ops[1].mem.disp - base)
++                    elif load is None and b.mnemonic in ('movsxd', 'mov') and len(ops) == 2 and ops[1].type == X.X86_OP_MEM \
++                            and ops[1].mem.scale == 4 and ops[1].size == 4 and ops[1].mem.index:
++                        load = (ops[1].mem.base, ops[1].mem.index, ops[1].mem.disp, b.mnemonic, b)
++                    elif load and bound is None and b.mnemonic == 'cmp' and ops[1].type == X.X86_OP_IMM:
++                        bound = ops[1].imm + 1
++                    if b.mnemonic in ('ret', 'call') or (flow_mn(b.mnemonic) == 'jmp' and b is not i): break
++                if load and load[0] not in lea:
++                    # the base can be loaded once at the top of the function (hoisted out of a loop): the last lea of that
++                    # register from the function's start to the jump. A big function can be split into several unwind
++                    # entries (sqlite3.exe's interpreter loop: the switch sits in a later piece, the lea in the first), so
++                    # pieces that follow on from the previous one without a ret or jmp between them count as one function.
++                    f0 = func_of(r)
++                    for _ in range(8):
++                        if not f0 or f0[0] not in at or not at[f0[0]]: break
++                        pv = ins[order[at[f0[0]] - 1]]
++                        if pv.mnemonic in ('ret', 'int3') or flow_mn(pv.mnemonic) == 'jmp': break
++                        g = func_of(order[at[f0[0]] - 1])
++                        if not g or g[0] >= f0[0]: break
++                        f0 = (g[0], f0[1])
++                    # a piece split off by the compiler names its parent in its unwind data (chained unwind info): the
++                    # piece after an epilogue ends in ret, so the walk above stops there (Qt5Gui's QTransform::mapRect: a
++                    # switch in the third piece, its lea rdx, [ImageBase] in the first, and a case jumped to unlifted code)
++                    for _ in range(8):
++                        u = uwof.get(f0[0]) if f0 else None
++                        if not u or u + 4 > len(pe.img) or not (pe.img[u] >> 3) & 4: break
++                        q = u + 4 + 2 * ((pe.img[u + 2] + 1) & ~1)
++                        if q + 12 > len(pe.img): break
++                        pb = struct.unpack_from('<I', pe.img, q)[0]
++                        if not pb < f0[0]: break
++                        f0 = (pb, f0[1])
++                    for j in range(k - 1, -1, -1):
++                        q = ins[order[j]]
++                        if f0 and order[j] < f0[0]: break
++                        if not f0 and k - j > 400: break
++                        if q.mnemonic == 'lea' and q.operands[0].reg == load[0] and q.operands[1].type == X.X86_OP_MEM \
++                                and q.operands[1].mem.base == X.X86_REG_RIP:
++                            lea[load[0]] = q.address + q.size + q.operands[1].mem.disp - base; break
++                if not load or load[0] not in lea: continue
++                if bound is None:
++                    # no compare guards it when the index can only be small: CPython's opcode switch (python312.dll) indexes
++                    # its 256-entry table with movzx ecx, bl. The last write of the index register sets the length; without
++                    # it the walk stopped at the first case outside this unwind piece (36 of 191 cases, a jump to unlifted code)
++                    fam = lambda rg: re.sub(r'^[re]|[xlhdwb]$|[dwb]$', '', i.reg_name(rg)) if rg else ''
++                    ix = fam(load[1])
++                    k0 = at.get(load[4].address - base, k)   # from the table load back: the index is often reused after it
++                    for j in range(k0 - 1, max(-1, k0 - 48), -1):
++                        q = ins[order[j]]; qo = q.operands
++                        if flow_mn(q.mnemonic) == 'jmp' or q.mnemonic in ('ret', 'call'): break
++                        if not qo or qo[0].type != X.X86_OP_REG or fam(qo[0].reg) != ix: continue
++                        if q.mnemonic == 'movzx' and len(qo) == 2: bound = 256 if qo[1].size == 1 else 4096
++                        elif q.mnemonic == 'and' and len(qo) == 2 and qo[1].type == X.X86_OP_IMM and 0 <= qo[1].imm < 4096: bound = qo[1].imm + 1
++                        elif q.mnemonic in ('cmp', 'test'): continue
++                        break
++                rb = lea[load[0]]
++                if load[3] == 'movsxd' and not load[2]: tab, rel = rb, rb          # entries relative to the table
++                elif load[3] == 'mov' and rb == 0: tab, rel = load[2], 0           # image-relative entries (rB = ImageBase)
++                else: continue
++                f = func_of(r); n = bound if bound and 0 < bound <= 4096 else 4096
++                for e in range(n):
++                    if not 0 <= tab + 4 * e <= len(pe.img) - 4: break
++                    v = struct.unpack_from('<i', pe.img, tab + 4 * e)[0]; t = (rel + v) & 0xffffffff
++                    if not self.in_code(t) or (not bound and (not f or not f[0] <= t < f[1])): break
++                    out.add(t); self.cases.add(t)
+         return out
+ 
+ 
+@@ -2625,7 +2756,10 @@ ATOMIC_RMW = {'add', 'sub', 'and', 'or', 'xor', 'adc', 'sbb', 'inc', 'dec', 'neg
                'xchg', 'cmpxchg', 'cmpxchg8b'}
  # memory order (Lifter.ordered): the policies, the guest access helpers that have an ordered form (name + "o"), and
  # instructions that touch memory capstone may not list as an operand
@@ -295,7 +471,7 @@ index 7533e9f..c70a6cb 100644
  # precise mode (Lifter.kept): the guest load helpers, and their kept forms ("k", "ok" for the ordered ones). The empty
  # asm takes the loaded value as an input, so the load must happen even when nothing else reads the value; unlike a
  # volatile access it leaves the load free to be scheduled and merged with others that are used. The vector form goes
-@@ -2751,6 +2868,22 @@ _arith()
+@@ -2751,6 +2885,22 @@ _arith()
  
  
  
@@ -355,7 +531,7 @@ index d434652..74cdacb 100644
          r = subprocess.run(cmd, capture_output=True, text=True)
          if r.returncode:
 diff --git a/tools/daisy64.py b/tools/daisy64.py
-index 18b645b..99fb5db 100644
+index 18b645b..0ac1d64 100644
 --- a/tools/daisy64.py
 +++ b/tools/daisy64.py
 @@ -35,7 +35,7 @@ if ARCH == 'universal':
@@ -367,7 +543,7 @@ index 18b645b..99fb5db 100644
  # --unity-aot <dir>: a Unity Mono game on the ahead-of-time route (docs/UNITY.md); <dir> is tools/unity_aot.sh's
  # output (runtime/ = the Mac build of Unity's Mono fork, JIT compiled out; managed/ = an image per assembly). The
  # engine's Windows Mono runtime is not rewritten: w64/loader.c answers its LoadLibrary with the bridge
-@@ -171,6 +171,21 @@ def _need(f):
+@@ -171,6 +171,22 @@ def _need(f):
          if d in files and d not in skip and not d.startswith(NATIVE): _need(d)
  _need(exe.lower())
  late = []
@@ -376,6 +552,7 @@ index 18b645b..99fb5db 100644
 +    for i, f in enumerate(order):
 +        p = pe64.PE64(files[f]); b = base; base += (p.size + 0x2ffffff) & ~0xffffff; regs.append('m%d' % i)
 +        print('module', 'm%d' % i, f, hex(b), flush=True)
++        if f in os.environ.get('DAISY_OMIT', '').lower().split(','): regs.pop(); continue   # keeps its number and base; its code is not wanted
 +        if FIN: continue
 +        _pid = os.fork()
 +        if not _pid:
@@ -389,7 +566,7 @@ index 18b645b..99fb5db 100644
  for i, f in enumerate(order):
    try:
      pfx = 'm%d' % i; b = None; pe64.inspect(files[f]); p = pe64.PE64(files[f])
-@@ -205,7 +220,7 @@ else:
+@@ -205,7 +221,7 @@ else:
      _c = lambda v: (v or '').replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n')
      open(B + '/src/exe_main.c', 'w').write(('#define EXE_FRESH "%s"\n#define EXE_SUB "%s"\n#define EXE_ARGS "%s"\nint w64_offline = %d;\n' % (_c(opt('--fresh')), _c(_s), _c(opt('--args')), offline)) + open(H + '/tests/w64/exe_main.c').read().replace('../../w64/w64.h', 'w64/w64.h'))
  flags = ' '.join(open(f'{B}/src/{r}.flags').read().replace('\n', ' ') for r in regs); open(B + '/src/flags', 'w').write(flags)
@@ -398,7 +575,7 @@ index 18b645b..99fb5db 100644
  if _cefb:   # the bridge from the pinned CEF's own headers, with the program's imports and its Windows API hash
      shutil.copytree(os.path.join(_cefb['dist'], 'include'), B + '/src/include', dirs_exist_ok=True)
      _imp, _elf, _users = set(), set(), []
-@@ -242,16 +257,16 @@ if ARCH == 'arm64':
+@@ -242,16 +258,16 @@ if ARCH == 'arm64':
  else:
      os.remove(B + '/src/w64/a64glue.c')
  skip |= {'steamclient64.dll', 'steamclient.dll'}   # Steam's client is the bridge (w64/steam64.m), never the game's copy
@@ -418,7 +595,7 @@ index 18b645b..99fb5db 100644
  if sh and any(f.endswith('.dxbc') for f in os.listdir(sh)): subprocess.run([sys.executable, '-I', '-B', H + '/tools/build_dx11lib.py', sh, res], check=True)
  d9 = sh and os.path.join(sh, 'd3d9')   # Direct3D 9 shaders the program asked for (recipes) -> their own library
  if d9 and os.path.isdir(d9) and any(f.endswith('.recipe') for f in os.listdir(d9)): subprocess.run([sys.executable, '-I', '-B', H + '/tools/build_shaderlib.py', d9, res + '/shaders9.metallib'], check=True)
-@@ -270,7 +285,8 @@ top = opt('--top') or folder; sub = os.path.relpath(folder, top); sub = '' if su
+@@ -270,7 +286,8 @@ top = opt('--top') or folder; sub = os.path.relpath(folder, top); sub = '' if su
  if host == 'local':   # build on this Mac: the app and the program's files go to DAISY_OUT (default build/run/app_<name>)
      L = os.path.abspath(os.environ.get('DAISY_OUT') or f'{H}/build/run/app_{name}'); os.makedirs(L + '/data', exist_ok=True)
      for d in ('src', 'Resources'): shutil.rmtree(f'{L}/{d}', ignore_errors=True)
@@ -428,7 +605,17 @@ index 18b645b..99fb5db 100644
      import time, concurrent.futures as cf
      def tree_bytes(d):
          n = 0
-@@ -288,7 +304,7 @@ if host == 'local':   # build on this Mac: the app and the program's files go to
+@@ -280,7 +297,8 @@ if host == 'local':   # build on this Mac: the app and the program's files go to
+                     try: n += os.lstat(os.path.join(r, f)).st_size
+                     except OSError: pass
+         return n
+-    tot = tree_bytes(top); cp = subprocess.Popen(['rsync', '-a', '--exclude', '*.exe', *[a for x in cef_out if x.lower() in CEF for a in ('--exclude', x)], top.rstrip('/') + '/', L + '/data/'])
++    SRC_ONLY = os.environ.get('DAISY_SRC_ONLY')   # stop once L/src is complete: another program links it (native/macplayer/build.py)
++    tot = tree_bytes(top); cp = subprocess.Popen(['true'] if SRC_ONLY else ['rsync', '-a', '--exclude', '*.exe', *[a for x in cef_out if x.lower() in CEF for a in ('--exclude', x)], top.rstrip('/') + '/', L + '/data/'])
+     while cp.poll() is None: progress('data', tree_bytes(L + '/data'), tot); time.sleep(0.5)
+     if cp.returncode: sys.exit('could not copy the program files')
+     progress('data', 1, 1)
+@@ -288,7 +306,7 @@ if host == 'local':   # build on this Mac: the app and the program's files go to
      os.chdir(L); shutil.rmtree('obj', ignore_errors=True); os.makedirs('obj')
      srcs = sorted([f'src/{f}' for f in os.listdir('src') if f.endswith(('.c', '.m')) or (f.startswith('m') and f.endswith('.s'))] + [f'src/w64/{f}' for f in os.listdir('src/w64') if f.endswith(('.c', '.s', '.m'))])
      # an undeclared function stays an error (-Wno-everything let err(122) link to the C library's err(3), which exits)
@@ -437,9 +624,11 @@ index 18b645b..99fb5db 100644
      if ARCH == 'arm64':
          # each runtime source becomes its arm64 entry points plus itself (tools/a64thunks.py); lifted code is compiled too
          def thunks(f):
-@@ -306,6 +322,11 @@ if host == 'local':   # build on this Mac: the app and the program's files go to
+@@ -305,7 +323,13 @@ if host == 'local':   # build on this Mac: the app and the program's files go to
+         open('src/mark/a.c', 'w').write('__attribute__((used, aligned(16))) void a64lift_begin(void) { __asm__ volatile("nop"); }\n')
          open('src/mark/z.c', 'w').write('__attribute__((used, aligned(16))) void a64lift_end(void) { __asm__ volatile("nop"); }\n')
          srcs += ['src/mark/a.c'] + sorted(f'src/{d}/{x}' for d in os.listdir('src') if d.endswith('_a64') for x in os.listdir(f'src/{d}') if x.endswith('.c')) + ['src/mark/z.c']
++    if SRC_ONLY: shutil.rmtree('obj', ignore_errors=True); print('sources ready:', L + '/src', flush=True); sys.exit(0)
      def one(f):
 +        _o = B + '/pre/' + f.replace('/', '_') + '.o'
 +        if os.path.exists(_o):   # linked, not moved: a later run reuses it again
@@ -449,7 +638,7 @@ index 18b645b..99fb5db 100644
          x = ['-O2', '-fno-strict-aliasing', '-I', 'src/w64'] if '_a64/' in f else []
          return subprocess.run(cc + x + [f, '-o', 'obj/' + f.replace('/', '_') + '.o'], capture_output=True, text=True)
      stot = sum(os.path.getsize(f) for f in srcs); sdone = 0; bad = []
-@@ -315,7 +336,8 @@ if host == 'local':   # build on this Mac: the app and the program's files go to
+@@ -315,7 +339,8 @@ if host == 'local':   # build on this Mac: the app and the program's files go to
              if r.returncode: bad += [l for l in (r.stdout + r.stderr).splitlines() if 'error' in l][:5] or [f'{f}: compile failed']
      if bad: print('\n'.join(bad[:20])); sys.exit('compile failed')
      objs = ['obj/' + f.replace('/', '_') + '.o' for f in srcs]
