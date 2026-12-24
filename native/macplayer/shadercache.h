@@ -23,7 +23,8 @@ typedef struct { uint64_t a, b; } ShaderKey;
 typedef struct { ShaderKey key; uint64_t size; } ShaderRecord;
 
 static struct {
-    const uint8_t *map; size_t size; uint32_t *slot; unsigned mask;
+    const uint8_t *map; size_t size; uint32_t *slot; unsigned mask; unsigned nrecs;
+    const uint8_t *umap; size_t usize; uint32_t *uslot; unsigned umask; unsigned unrecs;
     id<MTLDevice> dev;
     id<MTLBinaryArchive> archive, fresh;
     NSURL *archive_url;
@@ -33,9 +34,11 @@ static struct {
     int record, libs, learn, learnt_n, learn_refused, migrating, bucket_idx;
     int fd;
     BOOL dirty;
+    NSUInteger last_pending_n;
+    int idle_ticks;
     NSMutableSet *added, *queued_pipes;
     dispatch_queue_t queue;
-    _Atomic int hits, misses, pipe_hits, pipe_misses, pipe_bypass;
+    _Atomic int hits, misses, pipe_hits, pipe_misses, pipe_bypass, compute_hits, compute_misses;
     double load_ms;
     int archive_count;
 } shaders;
@@ -45,34 +48,42 @@ static void shaders_slow(const char *what, double t0, const char *how) {
     if (ms > 20) fprintf(stderr, "macplayer: %s took %.0f ms at %.2f (%s)\n", what, ms, t0, how);
 }
 
-static void shaders_index(void) {
+static void shaders_index_buf(const uint8_t *map, size_t size, uint32_t **out_slot, unsigned *out_mask, unsigned *out_n) {
     unsigned n = 0;
-    for (size_t o = 0; o + sizeof(ShaderRecord) <= shaders.size; ) {
-        const ShaderRecord *r = (const void *)(shaders.map + o);
-        n++;
-        o += sizeof *r + ((r->size + 15) & ~15ull);
-    }
-    shaders.mask = 63;
-    while (shaders.mask < n * 2) shaders.mask = shaders.mask * 2 + 1;
-    shaders.slot = calloc(shaders.mask + 1, 4);
-    for (size_t o = 0; o + sizeof(ShaderRecord) <= shaders.size; ) {
-        const ShaderRecord *r = (const void *)(shaders.map + o);
+    for (size_t o = 0; o + sizeof(ShaderRecord) <= size; ) {
+        const ShaderRecord *r = (const void *)(map + o);
         size_t next = o + sizeof *r + ((r->size + 15) & ~15ull);
-        if (next > shaders.size) break;
-        unsigned i = (unsigned)(r->key.a & shaders.mask);
-        while (shaders.slot[i]) i = (i + 1) & shaders.mask;
-        shaders.slot[i] = (uint32_t)(o / 8 + 1);
+        if (next > size) break;
+        n++;
         o = next;
     }
+    unsigned mask = 63;
+    while (mask < n * 2) mask = mask * 2 + 1;
+    uint32_t *slot = calloc(mask + 1, 4);
+    for (size_t o = 0; o + sizeof(ShaderRecord) <= size; ) {
+        const ShaderRecord *r = (const void *)(map + o);
+        size_t next = o + sizeof *r + ((r->size + 15) & ~15ull);
+        if (next > size) break;
+        unsigned i = (unsigned)(r->key.a & mask);
+        while (slot[i]) i = (i + 1) & mask;
+        slot[i] = (uint32_t)(o / 8 + 1);
+        o = next;
+    }
+    *out_slot = slot; *out_mask = mask; *out_n = n;
 }
 
-static const ShaderRecord *shaders_find(ShaderKey k) {
-    if (!shaders.slot) return NULL;
-    for (unsigned i = (unsigned)(k.a & shaders.mask); shaders.slot[i]; i = (i + 1) & shaders.mask) {
-        const ShaderRecord *r = (const void *)(shaders.map + (shaders.slot[i] - 1) * 8ull);
+static const ShaderRecord *shaders_find_buf(const uint8_t *map, const uint32_t *slot, unsigned mask, ShaderKey k) {
+    if (!slot || !map) return NULL;
+    for (unsigned i = (unsigned)(k.a & mask); slot[i]; i = (i + 1) & mask) {
+        const ShaderRecord *r = (const void *)(map + (slot[i] - 1) * 8ull);
         if (r->key.a == k.a && r->key.b == k.b) return r;
     }
     return NULL;
+}
+
+static const ShaderRecord *shaders_find(ShaderKey k) {
+    const ShaderRecord *r = shaders_find_buf(shaders.map, shaders.slot, shaders.mask, k);
+    return r ? r : shaders_find_buf(shaders.umap, shaders.uslot, shaders.umask, k);
 }
 
 static ShaderKey shader_key(NSString *src, MTLCompileOptions *o) {
@@ -88,6 +99,7 @@ static ShaderKey shader_key(NSString *src, MTLCompileOptions *o) {
 }
 
 static void shaders_save_library(ShaderKey k, id lib) { @autoreleasepool {
+    if (shaders.fd < 0) return;
     NSString *p = [NSTemporaryDirectory() stringByAppendingFormat:@"/shader-%016llx%016llx.metallib", k.a, k.b];
     NSError *e = nil;
     if (!((BOOL(*)(id, SEL, id, NSError **))objc_msgSend)(lib, sel_registerName("serializeToURL:error:"), [NSURL fileURLWithPath:p], &e)) {
@@ -128,15 +140,28 @@ static NSString *pipe_dedup_key(MTLRenderPipelineDescriptor *r) {
     return [NSString stringWithFormat:@"R%016llx", (unsigned long long)h];
 }
 
-// Try serializing a list of render descriptors into one bucket archive file. Returns YES iff all packed cleanly.
+static NSString *compute_dedup_key(MTLComputePipelineDescriptor *c) {
+    uint64_t h = (uintptr_t)c.computeFunction;
+    h ^= (uint64_t)c.threadGroupSizeIsMultipleOfThreadExecutionWidth << 48;
+    h ^= (uint64_t)c.maxTotalThreadsPerThreadgroup << 32;
+    return [NSString stringWithFormat:@"C%016llx", (unsigned long long)h];
+}
+
+// Try serializing a list of render/compute descriptors into one bucket archive file. Returns YES iff all packed cleanly.
 static BOOL shaders_try_pack(NSArray *descs, NSString *dst_path) {
     if (!descs.count) return YES;
     MTLBinaryArchiveDescriptor *bd = [[MTLBinaryArchiveDescriptor new] autorelease];
     NSError *e = nil;
     id<MTLBinaryArchive> arch = [[shaders.dev newBinaryArchiveWithDescriptor:bd error:&e] autorelease];
     if (!arch) return NO;
-    for (MTLRenderPipelineDescriptor *d in descs) {
-        if (![arch addRenderPipelineFunctionsWithDescriptor:d error:&e]) return NO;
+    for (id d in descs) {
+        if ([d isKindOfClass:MTLRenderPipelineDescriptor.class]) {
+            if (![arch addRenderPipelineFunctionsWithDescriptor:d error:&e]) return NO;
+        } else if ([d isKindOfClass:MTLComputePipelineDescriptor.class]) {
+            if (![arch addComputePipelineFunctionsWithDescriptor:d error:&e]) return NO;
+        } else {
+            return NO;
+        }
     }
     NSString *tmp = [dst_path stringByAppendingString:@".new"];
     if (![arch serializeToURL:[NSURL fileURLWithPath:tmp] error:&e]) {
@@ -176,6 +201,8 @@ static void shaders_commit_pending_locked(void) {
     if (!shaders.learn || !shaders.pending.count) return;
     NSArray *batch = [NSArray arrayWithArray:shaders.pending];
     [shaders.pending removeAllObjects];
+    shaders.last_pending_n = 0;
+    shaders.idle_ticks = 0;
     int before = shaders.learnt_n;
     shaders_pack_bisect(batch);
     if (shaders.learnt_n > before) {
@@ -203,22 +230,58 @@ static void shaders_learn_enqueue(MTLRenderPipelineDescriptor *desc) {
     } });
 }
 
+static void shaders_learn_compute_enqueue(MTLComputePipelineDescriptor *desc) {
+    dispatch_async(shaders.queue, ^{ @autoreleasepool {
+        if (!desc || !desc.computeFunction) { [desc release]; return; }
+        NSString *dk = compute_dedup_key(desc);
+        if ([shaders.queued_pipes containsObject:dk]) { [desc release]; return; }
+        [shaders.queued_pipes addObject:dk];
+        if (shaders.record) {
+            NSError *q = nil;
+            if ([shaders.fresh addComputePipelineFunctionsWithDescriptor:desc error:&q]) shaders.dirty = YES;
+            else shaders.learn_refused++;
+            [desc release];
+            return;
+        }
+        [shaders.pending addObject:desc];
+        [desc release];
+        if (shaders.pending.count >= SHADER_BUCKET_SIZE) shaders_commit_pending_locked();
+    } });
+}
+
 static void shaders_install(id<MTLDevice> dev, NSString *dir) {
     double t0 = CACurrentMediaTime();
     shaders.dev = [dev retain];
     shaders.record = getenv("MAC_SHADERS_RECORD") != NULL;
     shaders.libs = shaders.record || !getenv("MAC_SHADERS_FROZEN");
-    if (shaders.libs) [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *sdir = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject
+                      stringByAppendingPathComponent:@"QuadrillionCarrots-Mac/Shaders"];
+    if (shaders.libs) [NSFileManager.defaultManager createDirectoryAtPath:sdir withIntermediateDirectories:YES attributes:nil error:nil];
     NSString *libs = [dir stringByAppendingPathComponent:@"libraries.bin"];
     NSString *pipes = [dir stringByAppendingPathComponent:@"pipelines.bin"];
-    shaders.fd = open(libs.fileSystemRepresentation, shaders.libs ? O_RDWR | O_CREAT | O_APPEND : O_RDONLY, 0644);
-    if (shaders.fd < 0) return;
-    struct stat st; fstat(shaders.fd, &st);
-    if (st.st_size) {
-        shaders.size = st.st_size;
-        shaders.map = mmap(NULL, shaders.size, PROT_READ, MAP_PRIVATE, shaders.fd, 0);
-        if (shaders.map == MAP_FAILED) { shaders.map = NULL; return; }
-        shaders_index();
+    int bfd = open(libs.fileSystemRepresentation, O_RDONLY);
+    if (bfd >= 0) {
+        struct stat st; fstat(bfd, &st);
+        if (st.st_size) {
+            shaders.size = st.st_size;
+            shaders.map = mmap(NULL, shaders.size, PROT_READ, MAP_PRIVATE, bfd, 0);
+            if (shaders.map == MAP_FAILED) { shaders.map = NULL; shaders.size = 0; }
+            else shaders_index_buf(shaders.map, shaders.size, &shaders.slot, &shaders.mask, &shaders.nrecs);
+        }
+        close(bfd);
+    }
+    // User-learnt shader libraries live in Application Support so app updates never wipe them.
+    NSString *ulibs = shaders.record ? libs : [sdir stringByAppendingPathComponent:@"libraries.user.bin"];
+    shaders.fd = open(ulibs.fileSystemRepresentation, shaders.libs ? O_RDWR | O_CREAT | O_APPEND : O_RDONLY, 0644);
+    if (shaders.fd < 0 && !shaders.map) return;
+    if (shaders.fd >= 0 && !shaders.record) {
+        struct stat ust; fstat(shaders.fd, &ust);
+        if (ust.st_size) {
+            shaders.usize = ust.st_size;
+            shaders.umap = mmap(NULL, shaders.usize, PROT_READ, MAP_PRIVATE, shaders.fd, 0);
+            if (shaders.umap == MAP_FAILED) { shaders.umap = NULL; shaders.usize = 0; }
+            else shaders_index_buf(shaders.umap, shaders.usize, &shaders.uslot, &shaders.umask, &shaders.unrecs);
+        }
     }
     shaders.archive_url = [[NSURL fileURLWithPath:pipes] retain];
     NSError *e = nil;
@@ -277,8 +340,9 @@ static void shaders_install(id<MTLDevice> dev, NSString *dir) {
     shaders.archives = all.count ? [all retain] : nil;
     shaders.archive_count = (int)all.count;
     shaders.load_ms = (CACurrentMediaTime() - t0) * 1e3;
-    fprintf(stderr, "macplayer: shadercache ready (%d archive%s%s, %.1f ms)\n",
+    fprintf(stderr, "macplayer: shadercache ready (%d archive%s, %u+%u libs%s, %.1f ms)\n",
             shaders.archive_count, shaders.archive_count == 1 ? "" : "s",
+            shaders.nrecs, shaders.unrecs,
             shaders.migrating ? ", migrating legacy learnt/ -> buckets/" : "", shaders.load_ms);
 
     dispatch_queue_attr_t qa = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
@@ -290,7 +354,24 @@ static void shaders_install(id<MTLDevice> dev, NSString *dir) {
     if (shaders.record || shaders.learn) {
         dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
         dispatch_source_set_timer(t, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), 5 * NSEC_PER_SEC, NSEC_PER_SEC);
-        dispatch_source_set_event_handler(t, ^{ dispatch_async(shaders.queue, ^{ @autoreleasepool { shaders_commit_pending_locked(); } }); });
+        dispatch_source_set_event_handler(t, ^{ dispatch_async(shaders.queue, ^{ @autoreleasepool {
+            if (getenv("MAC_STATS")) {
+                fprintf(stderr, "macplayer: stats libs hit=%d miss=%d | render hit=%d miss=%d bypass=%d | compute hit=%d miss=%d | packed=%d buckets=%d refused=%d pending=%lu\n",
+                        shaders.hits, shaders.misses, shaders.pipe_hits, shaders.pipe_misses, shaders.pipe_bypass,
+                        shaders.compute_hits, shaders.compute_misses, shaders.learnt_n, shaders.bucket_idx, shaders.learn_refused,
+                        (unsigned long)shaders.pending.count);
+            }
+            if (shaders.record && shaders.dirty) { shaders_commit_pending_locked(); return; }
+            NSUInteger c = shaders.pending.count;
+            if (!c) { shaders.last_pending_n = 0; shaders.idle_ticks = 0; return; }
+            if (c >= SHADER_BUCKET_SIZE) { shaders_commit_pending_locked(); return; }
+            if (c == shaders.last_pending_n) {
+                if (++shaders.idle_ticks >= 2) shaders_commit_pending_locked();
+            } else {
+                shaders.last_pending_n = c;
+                shaders.idle_ticks = 0;
+            }
+        } }); });
         dispatch_resume(t);
     }
 
@@ -344,7 +425,15 @@ static void shaders_install(id<MTLDevice> dev, NSString *dir) {
 
     SEL q = @selector(newComputePipelineStateWithDescriptor:options:reflection:error:); Method qm = class_getInstanceMethod(c, q); cp = method_getImplementation(qm);
     class_replaceMethod(c, q, imp_implementationWithBlock(^id(id d, MTLComputePipelineDescriptor *x, NSUInteger o, void *r, NSError **err) {
-        if (shaders.archive) x.binaryArchives = @[shaders.archive];
+        if (shaders.archives) x.binaryArchives = shaders.archives;
+        if ((shaders.record || shaders.learn) && x && x.computeFunction && !r && !(o & MTLPipelineOptionFailOnBinaryArchiveMiss)) {
+            id ok = ((id(*)(id, SEL, id, NSUInteger, void *, NSError **))cp)(d, q, x, o | MTLPipelineOptionFailOnBinaryArchiveMiss, NULL, NULL);
+            if (ok) { shaders.compute_hits++; return ok; }
+            shaders.compute_misses++;
+            MTLComputePipelineDescriptor *y = [x copy]; y.binaryArchives = nil;
+            shaders_learn_compute_enqueue(y);
+            x.binaryArchives = nil;
+        }
         double t1 = CACurrentMediaTime();
         id k = ((id(*)(id, SEL, id, NSUInteger, void *, NSError **))cp)(d, q, x, o, r, err);
         shaders_slow("compute pipeline", t1, x.label.UTF8String ?: "");
@@ -355,8 +444,9 @@ static void shaders_install(id<MTLDevice> dev, NSString *dir) {
     dispatch_once(&once, ^{
         box_on_exit(^{
             if (shaders.queue) dispatch_sync(shaders.queue, ^{ @autoreleasepool { shaders_commit_pending_locked(); } });
-            fprintf(stderr, "macplayer: shaders ready %d, compiled %d; pipelines found %d, made %d, bypass %d, packed %d into %d buckets (refused %d)\n",
+            fprintf(stderr, "macplayer: shaders ready %d, compiled %d; pipelines found %d, made %d, bypass %d; compute found %d, made %d; packed %d into %d buckets (refused %d)\n",
                     shaders.hits, shaders.misses, shaders.pipe_hits, shaders.pipe_misses, shaders.pipe_bypass,
+                    shaders.compute_hits, shaders.compute_misses,
                     shaders.learnt_n, shaders.bucket_idx, shaders.learn_refused);
         });
     });

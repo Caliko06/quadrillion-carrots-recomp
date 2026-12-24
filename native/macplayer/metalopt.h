@@ -13,11 +13,14 @@
 #include <stdatomic.h>
 
 static char kOptDepthSafe, kOptZFarPSO, kOptPromotedPrivate, kOptShadowEnc, kOptMemlessEnc;
-static _Atomic int depth_nil_psos, zfar_psos, zfar_swaps, private_rts, private_rt_fallbacks, memless_swaps;
+static _Atomic int depth_nil_psos, zfar_psos, zfar_hits, zfar_swaps, private_rts, private_rt_fallbacks, memless_swaps;
 static id<MTLDevice> opt_dev;
 static id<MTLCommandQueue> opt_blit_q;
 static id<MTLTexture> opt_memless_d32s8;
 static int opt_zfar_mask = 0xC;   // cascades 2 & 3 by default (far shadows)
+static os_unfair_lock opt_zfar_lock = OS_UNFAIR_LOCK_INIT;
+static NSMutableDictionary *opt_zfar_cache;
+static dispatch_queue_t opt_zfar_q;
 
 @interface OptShadowState : NSObject { @public int cas, nvp; double lx, ly; id req; } @end
 @implementation OptShadowState @end
@@ -296,16 +299,59 @@ static void metalopt_install(id<MTLDevice> dev, id<MTLCommandBuffer> sample) {
                  }
                  id pso = old(d, _s, desc, err);
                  if (want_zfar && pso && desc && opt_is_depth_only_desc(desc)) {
-                     // Alpha-tested shadow PSO (e.g. Leaves/Foliage): build companion depth-only PSO for far cascades
+                     // Alpha-tested shadow PSO (e.g. Leaves/Foliage): build/cache companion depth-only PSO off the render thread.
                      MTLRenderPipelineDescriptor *c = [desc copy];
                      c.fragmentFunction = nil;
                      c.binaryArchives = nil;
-                     id alt = old(d, _s, c, NULL);
-                     [c release];
-                     if (alt) {
-                         objc_setAssociatedObject(pso, &kOptZFarPSO, alt, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                         [alt release];
-                         zfar_psos++;
+                     NSString *zk = [NSString stringWithFormat:@"%p:%lu:%lu:%lu:%lu:%lu:%lu",
+                                     (void *)c.vertexFunction,
+                                     (unsigned long)c.depthAttachmentPixelFormat,
+                                     (unsigned long)c.stencilAttachmentPixelFormat,
+                                     (unsigned long)c.rasterSampleCount,
+                                     (unsigned long)c.inputPrimitiveTopology,
+                                     (unsigned long)c.maxVertexCallStackDepth,
+                                     (unsigned long)c.vertexDescriptor.hash];
+                     static dispatch_once_t zfar_once;
+                     dispatch_once(&zfar_once, ^{
+                         opt_zfar_cache = [NSMutableDictionary new];
+                         opt_zfar_q = dispatch_queue_create("metalopt.zfar", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
+                     });
+                     os_unfair_lock_lock(&opt_zfar_lock);
+                     id cached = [[opt_zfar_cache objectForKey:zk] retain];
+                     os_unfair_lock_unlock(&opt_zfar_lock);
+                     if (cached) {
+                         objc_setAssociatedObject(pso, &kOptZFarPSO, cached, OBJC_ASSOCIATION_RETAIN);
+                         [cached release];
+                         [c release];
+                         atomic_fetch_add_explicit(&zfar_hits, 1, memory_order_relaxed);
+                     } else {
+                         [pso retain];
+                         [d retain];
+                         [zk retain];
+                         dispatch_async(opt_zfar_q, ^{ @autoreleasepool {
+                             os_unfair_lock_lock(&opt_zfar_lock);
+                             id alt = [[opt_zfar_cache objectForKey:zk] retain];
+                             os_unfair_lock_unlock(&opt_zfar_lock);
+                             if (alt) {
+                                 atomic_fetch_add_explicit(&zfar_hits, 1, memory_order_relaxed);
+                             } else {
+                                 alt = [old(d, _s, c, NULL) retain];
+                                 if (alt) {
+                                     os_unfair_lock_lock(&opt_zfar_lock);
+                                     [opt_zfar_cache setObject:alt forKey:zk];
+                                     os_unfair_lock_unlock(&opt_zfar_lock);
+                                     atomic_fetch_add_explicit(&zfar_psos, 1, memory_order_relaxed);
+                                 }
+                             }
+                             if (alt) {
+                                 objc_setAssociatedObject(pso, &kOptZFarPSO, alt, OBJC_ASSOCIATION_RETAIN);
+                                 [alt release];
+                             }
+                             [zk release];
+                             [d release];
+                             [pso release];
+                             [c release];
+                         } });
                      }
                  }
                  return pso;
@@ -327,10 +373,22 @@ static void metalopt_install(id<MTLDevice> dev, id<MTLCommandBuffer> sample) {
 
     opt_install_cb_hooks(sample);
 
+    if (getenv("MAC_STATS")) {
+        dispatch_source_t st = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+        dispatch_source_set_timer(st, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), 10 * NSEC_PER_SEC, NSEC_PER_SEC);
+        dispatch_source_set_event_handler(st, ^{
+            fprintf(stderr, "macplayer: stats metalopt private_rts=%d (fallbacks=%d) depth_only=%d zfar_psos=%d (hits=%d swaps=%d) memless=%d\n",
+                    atomic_load(&private_rts), atomic_load(&private_rt_fallbacks),
+                    atomic_load(&depth_nil_psos), atomic_load(&zfar_psos), atomic_load(&zfar_hits), atomic_load(&zfar_swaps),
+                    atomic_load(&memless_swaps));
+        });
+        dispatch_resume(st);
+    }
+
     box_on_exit(^{
-        fprintf(stderr, "macplayer: metalopt private_rts=%d (cpu_fallbacks=%d), depth_only=%d, zfar_psos=%d (swaps=%d, mask=%#x), memless_swaps=%d\n",
+        fprintf(stderr, "macplayer: metalopt private_rts=%d (cpu_fallbacks=%d), depth_only=%d, zfar_psos=%d (hits=%d, swaps=%d, mask=%#x), memless_swaps=%d\n",
                 atomic_load(&private_rts), atomic_load(&private_rt_fallbacks),
-                atomic_load(&depth_nil_psos), atomic_load(&zfar_psos), atomic_load(&zfar_swaps), opt_zfar_mask,
+                atomic_load(&depth_nil_psos), atomic_load(&zfar_psos), atomic_load(&zfar_hits), atomic_load(&zfar_swaps), opt_zfar_mask,
                 atomic_load(&memless_swaps));
     });
 }

@@ -161,9 +161,11 @@ static void box_install(void){
     atexit_b(^{ box.h->clean=1; box_run_exits(); });
     pthread_t t; pthread_create(&t,NULL,box_watch,NULL);
 }
-// Unity's quit ends in _exit, past atexit: the session still ended cleanly.
+// Unity's quit ends in exit() (and sometimes _exit()), past atexit in some paths: run exit hooks while Metal and queues are still alive.
 static void box_exit(int c){ if(box.h) box.h->clean=1; box_run_exits(); _exit(c); }
+static void box_libc_exit(int c){ if(box.h) box.h->clean=1; box_run_exits(); exit(c); }
 __attribute__((used,section("__DATA,__interpose"))) static const struct {void *replacement,*original;} box_exit_interpose={box_exit,_exit};
+__attribute__((used,section("__DATA,__interpose"))) static const struct {void *replacement,*original;} box_libc_exit_interpose={box_libc_exit,exit};
 // MAC_CBTRACE=1 (lab): every command buffer's commit, GPU start and GPU end. Where no buffer is on the GPU, the GPU is idle;
 // a buffer committed after that idle began means the CPU was late, one committed before means it waited on something else.
 static void box_cbtrace(id<MTLCommandBuffer> sample){
