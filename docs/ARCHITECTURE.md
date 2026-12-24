@@ -7,7 +7,7 @@ This is the short tour of the Mac player (the active route). For raw measurement
 ```text
 Quadrillion Carrots.app/Contents/MacOS/Carrots        (native/macplayer/launch.c)
   sets HOME / CFFIXED_USER_HOME / W64_ROOT to the app's own folders
-  CARROTS_STEAM_OFFLINE=1, CARROTS_STEAM_READONLY=1, UNITY_USE_METAL_DISPLAY_LINK=1
+  UNITY_USE_METAL_DISPLAY_LINK=1 (Steam calls are answered in-process; no Steam client or account)
   redirects stdout/stderr through a child process into sessions/<date>/Player.log
   caps the logical window to 1920x1080, sets DYLD_INSERT_LIBRARIES=Startup.dylib
   execs UnityPlayer -force-metal -screen-fullscreen 1 ...
@@ -31,7 +31,7 @@ Startup.dylib (native/macplayer/bootstrap.m + headers)
   gcboot.h             keeps incremental GC off until the menu
 ```
 
-At start Unity loads the module table from `build.py`: the original Windows `GameAssembly.dll`, `baselib.dll`, `steam_api64.dll` and the executable image are represented by the lifted ARM64 image; 18 missing imports of `GameAssembly.dll` are answered with stubs. `Player.log` shows the engine version (`6000.6.11f1`, changeset `34837772f4f8`), `Forcing GfxDevice: Metal`, the selected High preset, the offline Steam backend, and `Warmup stalled at 0/714 variants. Continuing startup.` — Unity's own pipeline warm-up does nothing here; the shader cache covers the cost instead.
+At start Unity loads the module table from `build.py`: the original Windows `GameAssembly.dll`, `baselib.dll`, `steam_api64.dll` and the executable image are represented by the lifted ARM64 image; 18 missing imports of `GameAssembly.dll` are answered with stubs. `Player.log` shows the engine version (`6000.6.11f1`, changeset `34837772f4f8`), `Forcing GfxDevice: Metal`, the selected High preset, `steam: offline backend (no Steam client)`, and `Warmup stalled at 0/714 variants. Continuing startup.` — Unity's own pipeline warm-up does nothing here; the shader cache covers the cost instead.
 
 The game's menu is scene 2 and the world is scene 3 (`loaded= 0 1 2` → `loaded= 0 1 3`). Every session keeps its own folder `<app>/sessions/<date>/` with `Player.log` and `box.bin`; the last 12 are kept.
 
@@ -42,7 +42,7 @@ The game's menu is scene 2 and the world is scene 3 (`loaded= 0 1 2` → `loaded
 - **`GameAssembly.dylib`.** `native/macplayer/build.py` compiles `bridge.c`, `unwind.cpp`, the lifted `a64glue`/module objects and links them against the lifted `w64` runtime. The first link has no signature table; `abi.py` loads the dylib, calls `il2cpp_init`, and walks every class/method/parameter. `signatures.py` emits typed callbacks only for the calls where Windows x64 and AAPCS64 disagree: floats/doubles, narrow integers, more than eight arguments, struct shapes. The second link includes `signatures.inc`. The table is rebuilt whenever `abi.py` or `signatures.py` changes.
 - **`bridge.c`.** Every `il2cpp_*` export is routed to `base + rva` in the lifted image. Unity's callbacks into game code go through `cb*` entries; bools and bytes are cleaned above their width before a call and results are written back in the right register class. `unwind.cpp` turns a managed exception into a C++ `Managed` object caught at the bridge's `guarded_call`, never unwinding through ARM64 engine frames.
 - **Burst.** `native/burst/burstlib.py` uses `native/tools/lift.py` (Capstone → C) to lift every function of `Quadrillion_Carrots_Data/Plugins/x86_64/lib_burst_generated.dll` to `lib_burst_generated.bundle`. Its entry points are exported by method hash; engine functions are resolved by icall name with signatures from `methods.txt`; `GetAsyncCompiledAsyncDelegateMethod` returns 0 so managed calls stay in IL2CPP. The CPU-level probe answers SSE2 (`native/tools/guestaddr.py`).
-- **Steam.** The lifted runtime provides an offline local Steam backend (`CARROTS_STEAM_OFFLINE=1`, `CARROTS_STEAM_READONLY=1`). Writes such as achievements are acknowledged but not sent; saves live in the player's own `home` folder.
+- **Steam.** The lifted runtime answers the game's Steam API calls itself (`w64/steam64.m` in the DAISY patch) and always takes that path (`st_load()` in `w64/steamcore.h`). The `SteamClient` interfaces are in-process mock objects with fixed local answers for ownership, user id, stats and achievements. There is no Steam client, account, sign-in, license check, appmanifest or network; saves live in the player's own `home` folder.
 
 ## Shaders and data
 

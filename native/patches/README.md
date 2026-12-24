@@ -12,6 +12,12 @@ git -C build/daisy-src apply ../../native/patches/daisy-v1.3-carrots.diff
 It touches `pe2mac/lift_a64.py`, `tools/daisy64.py`, `runtime/arm64/x86cpu.h`
 and the `w64/` Win32, Steam, D3D11 and syscall shims.
 
+The patch also makes the Steam layer self-contained: `w64/steam64.m` answers
+the game's `SteamClient` interfaces in-process with fixed local values
+(ownership, user id, stats, achievements) and `st_load()` in
+`w64/steamcore.h` always takes that path. No Steam client, account, sign-in,
+license check, appmanifest or network is used.
+
 ## License
 
 This patch is a modification of DAISY and contains context from DAISY's source.

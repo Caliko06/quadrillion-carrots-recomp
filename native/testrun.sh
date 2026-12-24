@@ -1,8 +1,8 @@
 #!/bin/bash
 # Muted (W64_MUTE=1), bounded run of the native ARM64 build (native/build/daisy), for measurements and screenshots.
 # The save is copied into the app's own data folder (if build/save-backup exists); Steam calls are answered in-process.
-#   native/testrun.sh <label> [seconds-after-window] [input-script]     (input script: see armhost/testrun.sh,
-#   plus: sample <name> <secs> | gpu <name> | cpu <name> | glass <name> still|pan|latency <secs>)
+#   native/testrun.sh <label> [seconds-after-window] [input-script]     (input script lines: seconds then command,
+#   e.g. armhost/tools/bench.input, plus: sample <name> <secs> | gpu <name> | cpu <name> | glass <name> still|pan|latency <secs>)
 # env CARROTS_SAVE  dir holding Game/ and Platform/ (default build/save-backup); CARROTS_ARGS comma-separated player args
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

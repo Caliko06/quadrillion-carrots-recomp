@@ -1,0 +1,5 @@
+scene 2
+wait 4
+shot menu
+wait 1
+quit

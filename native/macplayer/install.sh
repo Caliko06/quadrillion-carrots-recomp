@@ -6,12 +6,9 @@
 set -eu
 R=$(cd "$(dirname "$0")/../.." && pwd); L="$HOME/Library/Application Support"; M="$L/QuadrillionCarrots-Mac"; T=$(date +%Y%m%d-%H%M%S)
 app="Quadrillion Carrots.app"
-# A build id is only a label for the backup folder; no Steam manifest is needed.
+# A build id is only a label for the backup folder, derived locally from the game's own file.
 id=${CARROTS_BUILD_ID:-}
-if [ -z "$id" ] && [ -f "$R/game/steamapps/appmanifest_5152560.acf" ]; then
-  id=$(sed -n 's/.*"buildid"[^0-9]*\([0-9]*\).*/\1/p' "$R/game/steamapps/appmanifest_5152560.acf" | head -1)
-fi
-[ -n "$id" ] || id="local-$(md5 -q "$R/game/GameAssembly.dll" 2>/dev/null | cut -c1-8)"
+[ -n "$id" ] || id="g-$(md5 -q "$R/game/GameAssembly.dll" 2>/dev/null | cut -c1-8)"
 if pgrep -x UnityPlayer >/dev/null; then echo "the game is open"; exit 9; fi
 save="$M/home/Library/Application Support/OWN IT SOLUTIONS"; B="$L/QuadrillionCarrots-SaveBackups/$T-before-$id"
 if [ "${1:-}" = --check ]; then diff -rq "$R/build/macplayer/UnityPlayer.app" "$M/$app" && for f in GameAssembly.dll baselib.dll; do cmp "$R/game/$f" "$M/data/$f"; done && echo "installed = build $id"; exit; fi

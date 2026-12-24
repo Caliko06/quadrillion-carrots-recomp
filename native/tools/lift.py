@@ -304,3 +304,38 @@ class Fn:
             k=s.ins[a]; b.append((f'L{a:x}:;' if a in s.leaders or pend!=a else ' ')+s.op(k)); s.leaders.add(a) if pend!=a else 0
             pend=None if k.mnemonic in('ret','jmp','int3','ud2') or a in s.noret else a+k.size
         b.append('}'); return '\n'.join(b)
+
+if __name__ == '__main__':
+    """Lift x86-64 PE functions to portable C (any ARM64 host with clang and Python 3 + capstone + pefile):
+        python3 native/tools/lift.py <pe.dll> <out.c> [rva_hex ...]
+    With no RVAs, lifts every non-chained function in the PE exception directory and follows direct calls.
+    With RVAs, lifts those functions and follows their direct calls. Functions that cannot be lifted become
+    a trap stub. The output includes "lift_rt.h"; compile with e.g. clang -O2 -fPIC -c out.c."""
+    import sys
+    if len(sys.argv) < 3:
+        print(__doc__); sys.exit(2)
+    im = Image(sys.argv[1]); out = sys.argv[2]
+    wanted = [int(x, 16) for x in sys.argv[3:]]
+    starts = set(wanted) if wanted else {f[0] for f, ch in zip(im.fn, im.chained) if not ch}
+    src = {}; traps = {}
+    while True:
+        for a in sorted(starts - set(src) - set(traps)):
+            try:
+                src[a] = Fn(im, a).emit()
+            except Exception as e:
+                traps[a] = str(e)
+        calls = set()
+        for t in src.values():
+            calls |= {int(x, 16) for x in re.findall(r'F_([0-9a-f]+)\(c\)', t)}
+        missing = sorted(calls - set(src) - set(traps))
+        if not missing:
+            break
+        starts |= set(missing)
+    with open(out, 'w') as f:
+        f.write('#include "lift_rt.h"\n')
+        f.write(''.join(f'void F_{a:x}(C*);' for a in sorted(set(src) | set(traps))) + '\n')
+        for a in sorted(src):
+            f.write(src[a] + '\n')
+        for a in sorted(traps):
+            f.write(f'void F_{a:x}(C*c){{lift_trap(c,{a:#x});}}\n')
+    print(f'{len(src)} functions lifted, {len(traps)} traps -> {out}')

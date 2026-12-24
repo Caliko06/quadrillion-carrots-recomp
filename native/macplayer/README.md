@@ -1,10 +1,12 @@
 # Mac player — official Unity ARM64 player + lifted Windows IL2CPP
 
-This folder is the active port route. From the repository root, with the Unity
-6000.6.11f1 macOS ARM64 player in `build/unity-mac`, the output of
-`native/build.sh` (`DAISY_SRC_ONLY=1 DAISY_OMIT=unityplayer.dll`), the converted
-shaders in `build/macshaders/merged`, and Python with `pefile`/`capstone` plus
-the UnityPy venv described in `native/shaders/README.md`, run:
+This folder is the active port route. The supported path from a fresh clone is
+`native/bootstrap.sh` at the repository root (see the root README). The steps it
+automates, from the repository root with the Unity 6000.6.11f1 macOS ARM64
+player in `build/unity-mac`, the output of `native/build.sh`
+(`DAISY_SRC_ONLY=1 DAISY_OMIT=unityplayer.dll`), the converted shaders in
+`build/macshaders/merged`, and Python with `pefile`/`capstone` plus the UnityPy
+venv described in `native/shaders/README.md`, are:
 
 ```sh
 python3 native/macplayer/build.py --urp    # first pass: creates build/macplayer and GameAssembly.dylib
@@ -23,8 +25,8 @@ official macOS player. The module table matches the DAISY lift of this game, and
 the cache in `build/macplayer` depends on that lift and on the original data.
 
 `run.sh` uses a local copy of the save, mutes audio output (it is still mixed and
-measured), enables the local offline Steam backend (no Steam client), and stops
-the process at the end. Without `MAC_FARM=1` it runs manually for `SECONDS_LIMIT`
+measured), runs with the in-process Steam layer (no Steam client, account or
+license), and stops the process at the end. Without `MAC_FARM=1` it runs manually for `SECONDS_LIMIT`
 seconds (32 by default). Scene indices printed at build time match `loaded=` in
 `build/macplayer/player.log`. Frames are the real presented frames under `glass`.
 
@@ -49,6 +51,10 @@ IL2CPP.
 
 - `native/tools/drive.sh` compiles `drive.dylib` and `gpulab.dylib` (the lab
   tools injected with `MAC_INSERT`).
+- `native/macplayer/offscreen.sh <label> [NAME=value ...]` runs the built player
+  off-screen on this Mac through a `launchd` job with `drive.dylib` (no window on
+  any display; `SCRIPT=smoke` for the menu only, `SCRIPT=farm` for gameplay when
+  `home/` has a save). Results go to `build/testruns/local/<label>/`.
 - `native/air.sh [--nosync] <label> [NAME=value ...]` copies the player to the
   second Mac (`ssh air`, repo at `~/RE-CARROTS`) and runs it in that machine's
   graphics session with the off-screen driver; results land in
