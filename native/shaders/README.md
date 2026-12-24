@@ -1,6 +1,83 @@
-# Datos y shaders de Quadrillion Carrots en macOS
+# Quadrillion Carrots shaders on macOS
 
-Desde la raíz del repositorio, con las herramientas de línea de comandos de Xcode, CMake y uv.
+The game ships Direct3D 11 / DXBC programs for Windows. The Mac player needs Metal
+(platform 14) programs inside Unity's serialized `Shader` and `ComputeShader`
+objects. This folder contains the tools that census, probe, translate and update
+those shaders, and `macmetal.py` is the path the Mac player actually uses.
+
+## Current pipeline: `macmetal.py`
+
+`native/macplayer/build.py` consumes the output of:
+
+```sh
+mkdir -p build/macshaders
+(cd build/macshaders && ../shaders/venv/bin/python -I \
+  ../../native/shaders/macmetal.py convert ../../game/Quadrillion_Carrots_Data merged \
+  [--used ../../native/build/daisy/learn])
+```
+
+Prerequisites: the UnityPy venv from the root README (`UnityPy==1.25.4`), and
+DAISY v1.3 patched in `build/daisy-src` (`macmetal.py` imports
+`pe2mac/dxbc.py` for the DXBC → MSL translation). The output folder must be
+`build/macshaders/merged` for `build.py`; the report goes to
+`build/macshaders/convert-report.json`.
+
+How it fits the official player (Unity 6000.6.11f1, names from Unity's dSYM):
+
+- `CreateMetalShaderShaderLab 0xc31434` reads the payload header;
+  `CreateFromShaderLabSource 0xc2f8fc` compiles the source (or a metallib with
+  flag `0x100`) and copies `GpuProgramParameters` from the serialized parameter
+  blocks (`0xc2faa4`). Resources bind by serialized slots, not by reflection.
+- `CreateRenderPipeline 0xc32b20` matches vertex channels to the function's
+  `vertexAttributes` by index; official channels use target 13 + attribute index.
+- `GetShaderGenerateFunctionConstants 0xc3061c` sets function constant 0 to the
+  subpass input remap and 1 to the color output remap (one nibble per target).
+- Constant buffers stay raw `uint4` arrays, so their layout is the D3D11 layout
+  the serialized parameter blocks describe. Slots: constant buffers → `buffer(0..)`
+  without holes, texture `tN` → `texture(N)`, sampler `sN` → `sampler(N)` or an
+  inline `constexpr sampler`, buffers (`t`/`u`) → slots after the constant buffers.
+  The vertex entry point gets `[[position, invariant]]` so clip-space position is
+  not fused differently from D3D.
+
+Result of the 2026-12-16 conversion over the eight files with shaders: **7,534 of
+7,534 vertex**, **46,361 of 46,363 pixel** and **59 of 59 compute** programs
+converted. The two pixel failures are `sampleinfo` and `u1 in texture`.
+"Converted" does not mean pixel-verified everywhere: with the earlier conversion
+the menu and farm rendered; the report and `extract.py` / `mtlharness.m` remain
+available to compile and inspect programs outside the game. Program flags use
+relaxed fast-math (`0x25`); strict (`0x80`) cost about 2.5 ms/frame.
+
+### Updating to a new game version
+
+`update.py` converts a new build from the previous converted data: a shader whose
+bytes did not change is copied from the previous converted asset (identical bytes
+give identical output: 72 of 72 checked between 27417433 and 27552034); the rest
+are translated on every core:
+
+```sh
+(cd build/macshaders && ../shaders/venv/bin/python -I ../../native/shaders/update.py \
+  ../game-<old>/Quadrillion_Carrots_Data "<old converted Data>" \
+  ../../game/Quadrillion_Carrots_Data merged)
+```
+
+See `native/macplayer/README.md` for the complete update checklist.
+
+## Tools in this folder
+
+| File | Purpose |
+|---|---|
+| `macmetal.py` | Offline DXBC → Metal conversion into Unity assets (`convert`, `one`, `slim`). |
+| `update.py` | Incremental conversion between game builds, reusing unchanged shaders. |
+| `blob.py` | Unity shader blob parser (program records, payload headers). |
+| `census.py` | Inventories every Shader / ComputeShader, subprogram and keyword in the game data. |
+| `probe.py`, `metal-probe.mm` | Older research path: translate DXBC with HLSLcc into MSL and compile with Metal. |
+| `extract.py`, `mtlharness.m` | Extract translated programs from converted assets and compile them standalone. |
+| `stage-data.py`, `sources.py`, `disasm.py` | Stage a macOS default-resources file into a data clone; inspect DXBC sources and disassembly. |
+
+## Older research path (kept for reference)
+
+The first probe used UnityPy, HLSLcc (`3ea1fcd6bd0ac445bc078de0bf32f0950188577b`)
+and a small Metal compiler harness. Setup from the repository root:
 
 ```sh
 mkdir -p build/shaders
@@ -15,43 +92,29 @@ clang++ -std=c++17 -fobjc-arc -Ibuild/shaders/HLSLcc/include \
   native/shaders/metal-probe.mm -Lbuild/shaders/hlslcc-build -lhlslcc \
   -Wl,-rpath,@executable_path/hlslcc-build -framework Metal -framework Foundation \
   -o build/shaders/metal-probe
-
-py=build/shaders/venv/bin/python
-data=game/Quadrillion_Carrots_Data
-work=build/shaders
-mac='build/unity-mac/macos_arm64_player_nondevelopment_il2cpp/UnityPlayer.app/Contents/Resources/Data/Resources/unity default resources'
-
-"$py" native/shaders/census.py "$data" "$work/game-census"
-"$py" native/shaders/probe.py compare "$data/Resources/unity default resources" "$mac"
-"$py" native/shaders/probe.py translate "$work/game-census/census.json" \
-  "$work/metal-probe" "$work/translated"
-"$py" native/shaders/stage-data.py "$data" "$mac" "$work/Quadrillion_Carrots_Data"
 ```
 
-## Evidencia local
+(The Mac player needs only the UnityPy venv plus DAISY's `pe2mac/dxbc.py`;
+HLSLcc is not needed for `--urp`.)
 
-- El paquete oficial de Unity 6000.6.11f1, changeset `34837772f4f8`, dejó una sola variación en `build/unity-mac/`. Tanto el ejecutable como la dylib son Mach-O ARM64. El paquete y su payload temporal se eliminaron.
-- `SerializedFile::ReadMetadata` en `0x11105fc` lee la plataforma después de la versión terminada en NUL. La prueba en `0x1110614–0x1110634` admite los valores 2, 3, 4, 5, 17, 19, 21, 24, 25, 27 y 41. Los 35 archivos serializados censados usan 19 (34 archivos) o 5 (un archivo). La prueba de arranque con los datos originales y `-batchmode -noaudio -force-metal` terminó en `Failed to load il2cpp`. Sigue pendiente verificar la carga de escenas, bundles y plugins con GameAssembly ARM64.
-- El censo encontró 183 Shader y 16 ComputeShader distintos por nombre, 54,543 registros de subprogramas gráficos y 395 variantes únicas por kernel y renderer de cómputo, antes de deduplicar bytecode. El JSON registra archivos, path IDs, keywords y programas. La clasificación por nombre da 59 recursos internos, 46 en namespaces URP, 21 en namespaces de paquetes o proveedores, 10 en namespaces custom y 63 de procedencia sin confirmar.
-- Los recursos oficiales contienen seis Shader con plataforma 14 y 62 programas Metal de tipos 23 y 24, además de cuatro ComputeShader con renderer 16. Los seis Shader están también en el recurso Windows con plataforma 14. Cuatro tienen segmentos Metal idénticos. El recurso Windows `unity_builtin_extra` trae 44 Shader con plataforma 4.
-- El blob gráfico descomprimido comienza con un conteo y registros de 12 bytes `(offset, tamaño, segmento)`. En las 62 muestras oficiales, el encabezado Metal sigue a la longitud del payload y empieza con `0xf00dcafe`, offset de nombre 48, versión 7 y offset de MSL 60. Los offsets son relativos al magic. `CreateMetalShaderShaderLab` en `0xc31434–0xc31508` confirma el magic y el paso de nombre y fuente a `GpuProgramMetal::CreateFromShaderLabSource`. Los kernels de cómputo observados empiezan con `0xdeadcafe`, versión 2, offset 20 y tres dimensiones de grupo de 16 bits a partir de `+12`.
-- `stage-data.py` crea una copia local e instala el recurso oficial de macOS tras comprobar que los 98 IDs y tipos coinciden. Se verificó el archivo instalado byte a byte contra el recurso oficial. La copia todavía contiene shaders del juego para D3D11.
+What that census found: 183 `Shader` and 16 `ComputeShader` names, 54,543 graphic
+subprogram records and 395 unique per-kernel/renderer compute variants before
+deduplicating bytecode; 53,656 DXBC occurrences, 30,358 unique containers; only
+32 of 32 with an `RDEF` table compiled through HLSLcc, while a sample of 48
+graphic and 43 compute programs without `RDEF` all hit SIGSEGV in
+`ShaderInfo::GetShaderVarFromOffset`, and the batch translator classified them
+as `missing_rdef`. That path never produced bindings verified inside the game;
+`macmetal.py` replaced it by translating D3D bytecode itself and writing bindings
+from the serialized parameter blocks.
 
-## Cobertura
+## Notes on the data
 
-De 53,656 ocurrencias DXBC hay 30,358 contenedores únicos. HLSLcc y `newLibraryWithSource` compilaron 32 de 32 con `RDEF`, todos provenientes de `sharedassets0.assets`. Los otros 30,326 carecen de esa tabla. En una muestra de 48 gráficos y 43 de cómputo sin `RDEF`, todos terminaron en SIGSEGV. Un reporte de diagnóstico ubicó el acceso inválido en `ShaderInfo::GetShaderVarFromOffset`. El traductor por lotes clasifica esos casos como `missing_rdef` y registra el resto en `translated/results.json`.
-
-Faltan reconstruir o remapear bindings desde la reflexión serializada de Unity, validar layouts y enlaces entre etapas con pipelines Metal, y reserializar las variantes traducidas dentro de los assets. Cobertura con bindings verificados e insertados en datos del juego: 0 de 30,358. Los MSL compilados son artefactos de prueba independientes.
-
-## Conversión a Metal
-
-```sh
-cd build/macshaders && ../shaders/venv/bin/python -I ../../native/shaders/macmetal.py convert \
-  ../../game/Quadrillion_Carrots_Data converted2 --used ../../native/build/daisy/learn
-```
-
-`macmetal.py` agrega a cada Shader los programas Metal (plataforma 14) y a cada ComputeShader sus variantes, con los
-bindings que el juego serializa. Resultado del 2026-12-16 en los ocho archivos con shaders: 7,534 de 7,534 vértices, 46,361 de 46,363
-píxeles y 59 de 59 de cómputo (los dos fallos: `sampleinfo` y `u1 in texture`). Convertido no quiere decir verificado:
-con la conversión anterior (40,581 píxeles) el menú y la granja se dibujaban, con la granja lavada; esta
-todavía no se ha visto en pantalla. `extract.py` y `mtlharness.m` sirven para compilar todos los programas fuera del juego.
+- Unity's own macOS player payload (`UnityPlayer.app/Contents/Resources/Data/Resources/unity default resources`)
+  supplies the official platform-14 programs for engine built-ins. The game's
+  `globalgamemanagers` and `boot.config` adjustments live in `native/macplayer/metal.py`.
+- `stage-data.py` verifies that the 98 default-resource IDs and types match
+  before installing the official macOS resource into a data clone. The clone still
+  contains the game's D3D11 shaders; converted shaders are layered on top by
+  `build.py`.
+- The render path is URP (`Universal Render Pipeline/Lit`, SSAO, etc.), not the
+  earlier built-in route. `--urp` preserves URP references in the clone.

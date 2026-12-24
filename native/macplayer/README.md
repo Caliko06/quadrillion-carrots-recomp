@@ -1,66 +1,94 @@
-# Unity ARM64 con el IL2CPP de Windows
+# Mac player — official Unity ARM64 player + lifted Windows IL2CPP
 
-Desde la raíz, el paquete de Unity 6000.6.11f1 en `build/unity-mac`,
-el resultado de `native/build.sh`, Python con `pefile` y el entorno UnityPy de
-`native/shaders/README.md` ya preparados. Ejecuta lo siguiente.
+This folder is the active port route. From the repository root, with the Unity
+6000.6.11f1 macOS ARM64 player in `build/unity-mac`, the output of
+`native/build.sh` (`DAISY_SRC_ONLY=1 DAISY_OMIT=unityplayer.dll`), the converted
+shaders in `build/macshaders/merged`, and Python with `pefile`/`capstone` plus
+the UnityPy venv described in `native/shaders/README.md`, run:
 
 ```sh
-python3 native/macplayer/build.py
-MAC_FARM=1 native/macplayer/run.sh
+python3 native/macplayer/build.py --urp    # first pass: creates build/macplayer and GameAssembly.dylib
+bash native/macplayer/abi.sh ../tools/methods.py
+python3 native/burst/burstlib.py           # needs build/macplayer/methods.txt from the step above
+python3 native/macplayer/build.py --urp    # picks up build/burst/lib_burst_generated.bundle
+MAC_FARM=1 native/macplayer/run.sh         # muted off-screen-lab-style run on this Mac (see run.sh)
 ```
 
-La primera compilación enlaza dos veces. La primera biblioteca deja que el propio
-IL2CPP lea los metadatos y genere las firmas de llamadas mixtas. La segunda incluye
-esas firmas. Los módulos levantados son Steam (API local), baselib, GameAssembly y el ejecutable
-para la identidad del proceso. UnityPlayer y Metal corren en el reproductor de Mac.
-La tabla de módulos corresponde a la compilación de DAISY de este juego. El caché
-en `build/macplayer` depende de esa compilación y de los datos originales.
+`build.py` links twice by design. The first library lets the game's own IL2CPP read
+its metadata and generate the mixed-call signatures (`signatures.inc`, written by
+`signatures.py` through `abi.py`); the second link includes them. `build.py` keeps
+the lifted modules Steam (local offline API), baselib, GameAssembly and the
+executable image for the process identity. `UnityPlayer` and Metal run in the
+official macOS player. The module table matches the DAISY lift of this game, and
+the cache in `build/macplayer` depends on that lift and on the original data.
 
-La prueba usa una copia local de la partida, silencia la salida de audio, activa
-el backend local de Steam (sin cliente de Steam) y cierra su proceso al terminar. Sin `MAC_FARM`
-se puede probar manualmente durante `SECONDS_LIMIT` segundos (32 por defecto).
-Los índices de escena impresos al compilar corresponden a `loaded=` en
-`build/macplayer/player.log`. Las métricas usan el contador de Unity y el tiempo
-de CPU de todo el proceso (100% equivale a un núcleo). No miden presentación en pantalla.
+`run.sh` uses a local copy of the save, mutes audio output (it is still mixed and
+measured), enables the local offline Steam backend (no Steam client), and stops
+the process at the end. Without `MAC_FARM=1` it runs manually for `SECONDS_LIMIT`
+seconds (32 by default). Scene indices printed at build time match `loaded=` in
+`build/macplayer/player.log`. Frames are the real presented frames under `glass`.
 
-El modo predeterminado usa la ruta gráfica integrada. Faltan los shaders Metal.
-Para probar URP con sus referencias originales en la copia, ejecuta el siguiente comando.
+By default `build.py` asks for the built-in pipeline. `--urp` restores the
+original URP references in the clone and is what the installed app uses. Burst:
+`python3 native/burst/burstlib.py` lifts `lib_burst_generated.dll` (SSE2 variant)
+to `build/burst/lib_burst_generated.bundle`, which `build.py` installs in
+`Contents/PlugIns`. Jobs run natively; direct calls from managed code stay in
+IL2CPP.
+
+## Installing
+
+- Fresh install to a self-contained folder and open it: `native/mac.sh`
+  (`--open` just opens it, `--install` installs without opening).
+- Updating an installation in `~/Library/Application Support/QuadrillionCarrots-Mac/`:
+  build, then `native/macplayer/install.sh`. It refuses while the game is open,
+  backs up and compares the save, keeps the previous app under `aside/`, and
+  swaps atomically. `install.sh --check` compares the installed app with
+  `build/macplayer` without touching anything (`installed = build <id>`).
+
+## Testing and lab
+
+- `native/tools/drive.sh` compiles `drive.dylib` and `gpulab.dylib` (the lab
+  tools injected with `MAC_INSERT`).
+- `native/air.sh [--nosync] <label> [NAME=value ...]` copies the player to the
+  second Mac (`ssh air`, repo at `~/RE-CARROTS`) and runs it in that machine's
+  graphics session with the off-screen driver; results land in
+  `build/testruns/air/<label>/`. `SCRIPT=<name>` chooses
+  `native/tools/scripts/<name>.txt`. `MAC_INSERT`, `DRIVE_OUT`, `MAC_BOX`,
+  `SECONDS_LIMIT` and `MEMORY_LIMIT_MB` are set by the script and can be
+  overridden.
+- `native/macplayer/session.py` summarizes a recorded session
+  (`sessions/<date>/box.bin`) even while the game runs or after a crash.
+- `native/macplayer/fork.sh <name>` makes a copy-on-write lab copy of the whole
+  port under `build/lab/<name>` to experiment without touching the installed app.
+
+Useful environment switches, read by the launcher and `Startup.dylib`:
+`MAC_NOSHADERCACHE=1`, `MAC_SHADERS_FROZEN=1`, `MAC_SHADERS_RECORD=1`,
+`MAC_NOMETALOPT=1`, `MAC_NOZFAR=1`, `MAC_NOMEMORYLESS=1`, `MAC_NOPRIVATERT=1`,
+`MAC_NOGLASS=1`, `MAC_NOPACE=1`, `MAC_STATS=1`, `MAC_CBTRACE=1`,
+`MAC_LOWMEM=1`, `MAC_TIER=m1|m2`, `W64_MUTE=1`.
+
+## Updating to a new game build
+
+With the previous version in `build/game-<id>` and the new one in `game/` (the
+installed app has the shaders already converted):
 
 ```sh
-(cd build/macplayer && "$(cd ../shaders && pwd)/venv/bin/python" ../../native/macplayer/metal.py --urp)
-```
-
-Sin los kernels de cómputo, URP falla en `ProbeVolumeUploadData`. Omite `--urp`
-para volver a la ruta integrada. Burst: `python3 native/burst/burstlib.py` levanta
-`lib_burst_generated.dll` (variante SSE2) a `build/burst/lib_burst_generated.bundle`, que va en
-`Contents/PlugIns`. Los jobs corren nativos; las llamadas directas desde código administrado siguen en IL2CPP. La prueba no cubre todos los
-callbacks, los tipos de valor pasados por valor ni la estabilidad de sesiones largas.
-
-
-En la prueba local, el índice 2 (Menu) cambia a 3 (World) después de Enter.
-El juego genera 19 campos, pero ambas capturas son magenta uniforme. Para evaluar
-otra conversión de shaders, usa la carpeta de datos clonada en
-`build/macplayer/UnityPlayer.app/Contents/Resources/Data`. Conserva el
-`globalgamemanagers` ajustado y los `Resources/unity default resources` de Mac.
-
-## Actualizar a una versión nueva del juego
-
-Con la versión anterior en `build/game-<id>` y la nueva en `game/` (la app instalada tiene los shaders ya convertidos):
-
-```sh
-DAISY_OMIT=unityplayer.dll DAISY_SRC_ONLY=1 native/build.sh      # sin el motor de Windows, que este reproductor no usa
+DAISY_OMIT=unityplayer.dll DAISY_SRC_ONLY=1 native/build.sh      # no Windows engine: the Mac player does not use it
 (cd build/macshaders && ../shaders/venv/bin/python -I ../../native/shaders/update.py ../game-<id>/Quadrillion_Carrots_Data \
-  "<app instalada>/Contents/Resources/Data" ../../game/Quadrillion_Carrots_Data merged)   # copia los shaders que no cambiaron
+  "<installed app>/Contents/Resources/Data" ../../game/Quadrillion_Carrots_Data merged)   # copies unchanged shaders
 python3 native/burst/burstlib.py && python3 native/macplayer/build.py --urp
-bash native/macplayer/abi.sh ../tools/methods.py && bash native/tools/drive.sh   # nombres de esta versión; pon el de "Continuar" en drive.m
-native/tools/airsync.sh upd && LAB=build/lab/upd native/air.sh --nosync <etiqueta> SCRIPT=update SECONDS_LIMIT=46   # prueba en el Air
-native/macplayer/install.sh   # respalda la partida, guarda la app anterior en aside/ e instala; --check compara sin tocar nada
+bash native/macplayer/abi.sh ../tools/methods.py && bash native/tools/drive.sh   # names for this build; see drive.m for "Continue"
+native/tools/airsync.sh upd && LAB=build/lab/upd native/air.sh --nosync <label> SCRIPT=update SECONDS_LIMIT=46   # test on the lab Mac
+native/macplayer/install.sh   # backs up the save, keeps the old app, installs; --check compares
 ```
 
-Las direcciones que dependen de la versión salen de `native/tools/guestaddr.py` por patrón de bytes. Si no encuentra
-exactamente una coincidencia, se detiene. El caché `build/macplayer` se mueve aparte antes de empezar.
-El nombre ofuscado de "Continuar" en el menú cambia con cada versión (`MenuScreen::dgp` en 27552034, `ddx` en 27417433):
-`native/tools/drive.m` lo usa para cargar la partida en las pruebas. Es el método sin parámetros que llama a
-`StartGameAsync` con modo 0 y no hace nada si no hay partida guardada; el que usa modo 1 es "Partida nueva" (`gamedis.py MenuScreen`).
-El recolector del juego queda apagado hasta el menú (`gcboot.h`). Sin eso, 27552034 falla al arrancar.
-Un shader con los mismos bytes da la misma conversión: 72 de 72 comparados entre 27417433 y 27552034.
+Addresses that depend on the build come from `native/tools/guestaddr.py` by byte
+pattern; if it does not find exactly one match it stops. Move `build/macplayer`
+aside before starting. The obfuscated name of "Continue" in the menu changes with
+every build (`MenuScreen::dgp` in 27552034, `ddx` in 27417433): `drive.m` calls
+the current name and reports a missing method instead of crashing. Find the new
+one with `gamedis.py` (the parameterless method that calls `StartGameAsync` with
+mode 0) and update the scripts. The game's collector is kept
+off until the menu (`gcboot.h`); without that, build 27552034 frees live objects
+while starting. A shader with identical bytes gives the same conversion (72 of 72
+compared between 27417433 and 27552034).

@@ -1,9 +1,11 @@
 # DOSSIER — Quadrillion Carrots: port nativo ARM64 (Mac player)
 
+> **Nota histórica (documento de trabajo, en español):** instantánea del 2026-12-18. Algunas rutas y estados descritos ya cambiaron; la referencia actual es el [README](../README.md).
+
 **Para quién:** consultor o agente que llega sin contexto previo del port.
 **Qué es:** informe completo de arquitectura, estado, evidencia medida y diagnóstico de dos síntomas reportados por el dueño: (1) bajas de FPS a mitad de gameplay y (2) ciertas texturas fijas que “medio parpadean”.
-**Repo auditado:** `/Users/angeldamian/RE-CARROTS` (HEAD `8b2601c`, rama `main`; `git status` solo muestra `.DS_Store`).
-**Build/juego observado:** app instalada del Mac player en el mini M4: `/Users/angeldamian/Library/Application Support/QuadrillionCarrots-Mac/Quadrillion Carrots.app`; sesiones del dueño en `/Users/angeldamian/Library/Application Support/QuadrillionCarrots-Mac/sessions/`.
+**Repo auditado:** `~/RE-CARROTS` (HEAD `8b2601c`, rama `main`; `git status` solo muestra `.DS_Store`).
+**Build/juego observado:** app instalada del Mac player en el mini M4: `~/Library/Application Support/QuadrillionCarrots-Mac/Quadrillion Carrots.app`; sesiones del dueño en `~/Library/Application Support/QuadrillionCarrots-Mac/sessions/`.
 **Regla de evidencia:** `FACT` = leído en archivo/log/artefacto de esta sesión; `INFERENCIA` = conclusión razonada de esos datos; `UNKNOWN`/`UNMEASURED` = no hay dato. No se ejecutó el juego ni se modificó código; solo se creó este Markdown. **REA: N/A** (auditoría de fuente, logs, recorder y benchmarks existentes; sin desensamblado, xrefs, vtables ni inspección de binarios).
 **Nota de idioma:** términos técnicos y rutas se dejan en inglés; el resto en español neutro.
 
@@ -150,7 +152,7 @@
 
 ### 3.1 La última sesión del dueño (`20261218-152550`, mini M4, 1920x1080)
 
-Fuente: `/Users/angeldamian/Library/Application Support/QuadrillionCarrots-Mac/sessions/20261218-152550/{box.bin,Player.log}`; resumen generado con `python3 native/macplayer/session.py <sesión> --json` y análisis de frames por minuto (derivado del mismo `box.bin`).
+Fuente: `~/Library/Application Support/QuadrillionCarrots-Mac/sessions/20261218-152550/{box.bin,Player.log}`; resumen generado con `python3 native/macplayer/session.py <sesión> --json` y análisis de frames por minuto (derivado del mismo `box.bin`).
 
 | Métrica | Valor |
 |---|---:|
@@ -325,13 +327,13 @@ Otros datos existentes de evolución del port (mensajes de commit / README, no r
 
 ```sh
 # Resumen de la última sesión (o de una carpeta concreta)
-cd /Users/angeldamian/RE-CARROTS
-python3 native/macplayer/session.py "/Users/angeldamian/Library/Application Support/QuadrillionCarrots-Mac/sessions/20261218-152550"
+cd ~/RE-CARROTS
+python3 native/macplayer/session.py "~/Library/Application Support/QuadrillionCarrots-Mac/sessions/20261218-152550"
 python3 native/macplayer/session.py "<sesión>" --json
 python3 native/macplayer/session.py "<sesión>" --events
 
 # Log crudo de la sesión
-tail -100 "/Users/angeldamian/Library/Application Support/QuadrillionCarrots-Mac/sessions/20261218-152550/Player.log"
+tail -100 "~/Library/Application Support/QuadrillionCarrots-Mac/sessions/20261218-152550/Player.log"
 grep -E "Warmup|pipelines learnt|shader library took|render pipeline took|Desired shader|glass frames" "<Player.log>"
 
 # Laboratorio ya medido (sin ejecutar nada)

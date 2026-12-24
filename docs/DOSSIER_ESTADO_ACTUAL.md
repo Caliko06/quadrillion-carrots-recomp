@@ -1,8 +1,10 @@
 # DOSSIER REAL DE ESTADO ACTUAL — Quadrillion Carrots ARM64 (Mac player)
 
+> **Nota histórica (documento de trabajo, en español):** instantánea del 2026-12-19. Algunas cifras, rutas y estados descritos ya cambiaron (por ejemplo, el shadow map quedó en 1024 y el instalador es `native/macplayer/install.sh`). La referencia actual es el [README](../README.md).
+
 **Fecha de corte:** 2026-12-19 23:30 CST  
-**Repo auditado:** `/Users/angeldamian/RE-CARROTS` (`-> /Volumes/re-carrots/RE-CARROTS`), rama `main`, HEAD `8b2601c` + cambio sin commitear en `native/shaders/macmetal.py` (`[[position, invariant]]` en vertex shaders).  
-**App instalada real:** `/Users/angeldamian/Library/Application Support/QuadrillionCarrots-Mac/Quadrillion Carrots.app`  
+**Repo auditado:** `~/RE-CARROTS` (`-> /Volumes/re-carrots/RE-CARROTS`), rama `main`, HEAD `8b2601c` + cambio sin commitear en `native/shaders/macmetal.py` (`[[position, invariant]]` en vertex shaders).  
+**App instalada real:** `~/Library/Application Support/QuadrillionCarrots-Mac/Quadrillion Carrots.app`  
 **Equipo de medición:** Mac mini **Apple M4**, 10-core GPU, 16 GB RAM unificada, pantalla 4K (app limitada a `1920x1080` por `launch.c`).  
 **Regla de evidencia:** `FACT` = leído directamente de archivos, `box.bin`, `Player.log`, binarios propios, salidas del lab Air o microbenchmark read-only de esta auditoría; `INFERENCIA/PROYECCIÓN` = deducción explícita a partir de esos datos; `UNMEASURED/UNKNOWN` = no existe medición todavía. **No se modificó código ni la app instalada ni se lanzó el juego.**  
 **REA: N/A** (auditoría de código fuente del port, logs, `box.bin`, artefactos propios de compilación y microbenchmark read-only de archivos `.bin` Metal; sin desensamblado ni inspección de binarios terceros).
@@ -88,7 +90,7 @@
 
 ## 2. Evolución longitudinal de las 12 sesiones reales en el mini M4 (`FACT`)
 
-Fuente: `python3 native/macplayer/session.py <sesión>/box.bin --json` + `Player.log` en `/Users/angeldamian/Library/Application Support/QuadrillionCarrots-Mac/sessions/`.
+Fuente: `python3 native/macplayer/session.py <sesión>/box.bin --json` + `Player.log` en `~/Library/Application Support/QuadrillionCarrots-Mac/sessions/`.
 
 | Sesión | Min | Frames | FPS | p50 ms | p99 ms | max ms | gpu50 | main50 | cpu50 | Missed | Skip | GPU% (58+) | GPU W | CPU W | RAM max (MB) | Learnt | Notas clave |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
