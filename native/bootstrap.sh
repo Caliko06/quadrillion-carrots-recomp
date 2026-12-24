@@ -50,6 +50,10 @@ fi
 uv pip install --quiet --python "$B/shaders/venv/bin/python" UnityPy==1.25.4 pefile capstone
 export PATH="$B/shaders/venv/bin:$LLVM:$PATH"
 export PYTHONDONTWRITEBYTECODE=1
+# Shader translation is pure Python CPU work: one worker per core, capped on small-memory Macs.
+JOBS="${JOBS:-$(sysctl -n hw.ncpu)}"
+[ "$JOBS" -gt 8 ] && JOBS=8
+[ "$(sysctl -n hw.memsize)" -le $((9 * 1024 * 1024 * 1024)) ] && [ "$JOBS" -gt 4 ] && JOBS=4
 
 if ! step_done unity; then
   say "Unity 6000.6.11f1 macOS ARM64 player"
@@ -74,9 +78,9 @@ if ! step_done symbols; then
 fi
 
 if ! step_done shaders; then
-  say "shaders: D3D11 -> Metal (native/shaders/macmetal.py; takes several minutes)"
+  say "shaders: D3D11 -> Metal (native/shaders/macmetal.py, $JOBS parallel workers)"
   mkdir -p build/macshaders
-  ( cd build/macshaders && ../shaders/venv/bin/python -I ../../native/shaders/macmetal.py convert ../../game/Quadrillion_Carrots_Data merged )
+  ( cd build/macshaders && ../shaders/venv/bin/python -I ../../native/shaders/macmetal.py convert ../../game/Quadrillion_Carrots_Data merged --jobs "$JOBS" )
   mark_done shaders
 fi
 

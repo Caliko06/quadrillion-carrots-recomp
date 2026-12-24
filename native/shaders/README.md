@@ -13,8 +13,13 @@ those shaders, and `macmetal.py` is the path the Mac player actually uses.
 mkdir -p build/macshaders
 (cd build/macshaders && ../shaders/venv/bin/python -I \
   ../../native/shaders/macmetal.py convert ../../game/Quadrillion_Carrots_Data merged \
-  [--used ../../native/build/daisy/learn])
+  --jobs 8 [--used ../../native/build/daisy/learn])
 ```
+
+`--jobs N` translates `Shader`/`ComputeShader` objects in N worker processes; the
+default is 1. The output is byte-identical to the serial run (`--jobs 4` on
+`globalgamemanagers.assets` gives the same SHA-256) and turns the largest asset
+from about an hour into minutes.
 
 Prerequisites: the UnityPy venv from the root README (`UnityPy==1.25.4`), and
 DAISY v1.3 patched in `build/daisy-src` (`macmetal.py` imports

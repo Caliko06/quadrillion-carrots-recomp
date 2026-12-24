@@ -16,7 +16,7 @@ their layout is the D3D11 layout the serialized parameter blocks already describ
 Slots: constant buffers -> buffer(0..) without holes (buffer_plan); texture tN -> texture(N); sampler sN -> sampler(N), or a constexpr
 sampler when the blocks name it inline; buffers (t or u registers) -> buffer slots after the last constant buffer.
 """
-import argparse, hashlib, json, os, re, shutil, struct, subprocess, sys
+import argparse, concurrent.futures, hashlib, json, multiprocessing, os, re, shutil, struct, subprocess, sys
 from collections import Counter
 from pathlib import Path
 
@@ -455,28 +455,72 @@ def learned(path):
     return {int(f.split('_')[1].split('.')[0], 16) for f in os.listdir(path) if f.endswith('.dxbc')}
 
 
-def convert(data, out, used=None, files=None):
+_WORKER = None
+
+
+def _worker_init(used_path):
+    global _WORKER
+    _WORKER = Converter(learned(used_path) if used_path else None)
+
+
+def _worker_run(task):
+    kind, t = task
+    conv = _WORKER
+    before = conv.stats.copy(); before_fail = conv.fail.copy()
+    try:
+        changed = conv.shader(t) if kind == 'Shader' else conv.compute(t)
+    except Exception as e:
+        return False, None, dict(conv.stats - before), dict(conv.fail - before_fail), f'{type(e).__name__}: {e}'
+    return bool(changed), (t if changed else None), dict(conv.stats - before), dict(conv.fail - before_fail), None
+
+
+def convert(data, out, used=None, files=None, jobs=1):
     import UnityPy
     from census import input_files
+    used_path = str(used) if used else None
     conv = Converter(learned(used) if used else None)
     out.mkdir(parents=True, exist_ok=True)
     report = {}
-    for path in input_files(data):
-        rel = path.relative_to(data)
-        if files and str(rel) not in files: continue
-        env = UnityPy.load(str(path)); changed = 0
-        for obj in env.objects:
-            if obj.class_id == 55640938: changed += warmup(obj)   # GraphicsStateCollection
-            if obj.type.name not in ('Shader', 'ComputeShader'): continue
-            t = obj.read_typetree()
-            if (conv.shader if obj.type.name == 'Shader' else conv.compute)(t):
-                obj.save_typetree(t); changed += 1
-        report[str(rel)] = changed
-        if changed:
-            dst = out / rel; dst.parent.mkdir(parents=True, exist_ok=True)
-            data_bytes = env.file.save()
-            dst.write_bytes(data_bytes)
-        print(rel, changed, dict(conv.stats), flush=True)
+    pool = None
+    if jobs > 1:
+        # Translation is pure Python and CPU-bound: one process per core turns the ~1 h serial pass into minutes.
+        # Every worker owns its Converter (and program cache); the parent loads/saves Unity objects in order, so the
+        # output bytes are identical to --jobs 1.
+        pool = concurrent.futures.ProcessPoolExecutor(
+            max_workers=jobs, mp_context=multiprocessing.get_context('spawn'),
+            initializer=_worker_init, initargs=(used_path,))
+    try:
+        for path in input_files(data):
+            rel = path.relative_to(data)
+            if files and str(rel) not in files: continue
+            env = UnityPy.load(str(path)); changed = 0
+            objects = list(env.objects)
+            for obj in objects:
+                if obj.class_id == 55640938: changed += warmup(obj)   # GraphicsStateCollection
+            shader_objs = [o for o in objects if o.type.name in ('Shader', 'ComputeShader')]
+            if pool is None:
+                for obj in shader_objs:
+                    t = obj.read_typetree()
+                    if (conv.shader if obj.type.name == 'Shader' else conv.compute)(t):
+                        obj.save_typetree(t); changed += 1
+            else:
+                step = max(2 * jobs, 8)
+                for start in range(0, len(shader_objs), step):
+                    chunk = shader_objs[start:start + step]
+                    tasks = [(o.type.name, o.read_typetree()) for o in chunk]
+                    for obj, (ok, t, stats, fails, err) in zip(chunk, pool.map(_worker_run, tasks, chunksize=1)):
+                        conv.stats.update(stats); conv.fail.update(fails)
+                        if err: print(f'{rel}: {obj.type.name}: {err}', file=sys.stderr, flush=True)
+                        if ok and t is not None:
+                            obj.save_typetree(t); changed += 1
+            report[str(rel)] = changed
+            if changed:
+                dst = out / rel; dst.parent.mkdir(parents=True, exist_ok=True)
+                data_bytes = env.file.save()
+                dst.write_bytes(data_bytes)
+            print(rel, changed, dict(conv.stats), flush=True)
+    finally:
+        if pool is not None: pool.shutdown()
     return conv, report
 
 
@@ -485,6 +529,7 @@ if __name__ == '__main__':
     sub = ap.add_subparsers(dest='cmd', required=True)
     c = sub.add_parser('convert'); c.add_argument('data', type=Path); c.add_argument('out', type=Path)
     c.add_argument('--used', type=Path); c.add_argument('--files', nargs='*')
+    c.add_argument('--jobs', type=int, default=1, help='worker processes (default 1; 8 turns the big asset from ~1 h to minutes)')
     m = sub.add_parser('slim'); m.add_argument('src', type=Path); m.add_argument('dst', type=Path)
     o = sub.add_parser('one'); o.add_argument('dxbc', type=Path); o.add_argument('out', type=Path)
     a = ap.parse_args()
@@ -494,7 +539,7 @@ if __name__ == '__main__':
         text, bind, flags = translate(b, kind, dict(cbs={}, common_cbs={}, tex={}, bufs=set(), common_bufs=set(), common_buf_slot={}, uavs=set(), inline={}))
         a.out.write_text(text)
     else:
-        conv, report = convert(a.data, a.out, a.used, a.files)
+        conv, report = convert(a.data, a.out, a.used, a.files, a.jobs)
         summary = dict(stats=dict(conv.stats), failures=dict(conv.fail.most_common()), files=report)
         (a.out.parent / 'convert-report.json').write_text(json.dumps(summary, indent=1))
         print(json.dumps(summary['stats']), json.dumps(summary['failures'])[:2000])
