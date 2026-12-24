@@ -1,9 +1,9 @@
 #!/bin/bash
 # Run the Mac player on the MacBook Air (ssh air), in the background graphics session of its user: nothing shows on any screen.
 #   [LAB=build/lab/<name>] native/air.sh [--nosync] <label> [NAME=value ...]     result in build/testruns/air/<label>/
-# No Steam needed: the Mac player uses its local Steam backend.
+# No Steam, account or network needed: the lifted runtime answers Steam calls in-process.
 # SCRIPT=<name> picks what is played (native/tools/scripts, drive.m draws off screen and takes the pictures).
-# SECONDS_LIMIT (60), MEMORY_LIMIT_MB (10000: the game is stopped above it). Sound muted, Steam offline/read-only.
+# SECONDS_LIMIT (60), MEMORY_LIMIT_MB (10000: the game is stopped above it). Sound muted.
 set -eu
 cd "$(dirname "$0")/.."
 dest=RE-CARROTS${LAB:+/build/lab/$(basename "$LAB")}   # LAB=build/lab/<name>: that engineer's own copy, also on the Air
@@ -23,7 +23,7 @@ else
   echo $$ > ~/RE-CARROTS/.turn/pid; trap 'rm -rf ~/RE-CARROTS/.turn' EXIT; fi
  R=$PWD; O=$R/air/$label; rm -rf "$R/air/${label:?}"; mkdir -p "$O" home/Library/Logs
 ln -sfn "$R/UnityPlayer.app/Contents/Resources/Data" data/Quadrillion_Carrots_Data
-env_xml=""; seen=""; for v in "$@"; do seen="$seen ${v%%=*}"; env_xml+="<key>${v%%=*}</key><string>${v#*=}</string>"; done; for v in UNITY_USE_METAL_DISPLAY_LINK=1 $([ -n "${SIM:-}" ] && echo "MAC_INSERT=$R/sim.dylib" || echo "MAC_INSERT=$R/drive.dylib") $([ -n "${SIM:-}" ] || echo "DRIVE=$HOME/$dest/native/tools/scripts/${SCRIPT:-farm}.txt") DRIVE_OUT="$O" MAC_BOX="$O/box.bin" HOME="$R/home" CFFIXED_USER_HOME="$R/home" W64_ROOT="$R/data" W64_MUTE=1 MAC_LOG="$O/player.log" DAISY_STEAMCLIENT="$HOME/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamclient.dylib" "$@" ${SIM:+"SIM=$HOME/$dest/native/tools/scripts/sim-$SIM.txt"}; do
+env_xml=""; seen=""; for v in "$@"; do seen="$seen ${v%%=*}"; env_xml+="<key>${v%%=*}</key><string>${v#*=}</string>"; done; for v in UNITY_USE_METAL_DISPLAY_LINK=1 $([ -n "${SIM:-}" ] && echo "MAC_INSERT=$R/sim.dylib" || echo "MAC_INSERT=$R/drive.dylib") $([ -n "${SIM:-}" ] || echo "DRIVE=$HOME/$dest/native/tools/scripts/${SCRIPT:-farm}.txt") DRIVE_OUT="$O" MAC_BOX="$O/box.bin" HOME="$R/home" CFFIXED_USER_HOME="$R/home" W64_ROOT="$R/data" W64_MUTE=1 MAC_LOG="$O/player.log" "$@" ${SIM:+"SIM=$HOME/$dest/native/tools/scripts/sim-$SIM.txt"}; do
   k=${v%%=*}; case " ${seen:-} " in *" $k "*) continue;; esac; seen="${seen:-} $k"   # a NAME=value given to air.sh replaces the default
   env_xml+="<key>$k</key><string>${v#*=}</string>"; done
 cat > "$O/job.plist" <<P

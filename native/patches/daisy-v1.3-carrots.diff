@@ -1839,7 +1839,7 @@ index d090d5f..444f54d 100644
  W64(steamclient64, Breakpad_SteamMiniDumpInit, void, uint32_t a, const char *b, const char *c) {}
  W64(steamclient64, Breakpad_SteamSetAppID, void, uint32_t a) {}
 diff --git a/w64/steamcore.h b/w64/steamcore.h
-index 17b61fd..63f9818 100644
+index 17b61fd..87e2c3e 100644
 --- a/w64/steamcore.h
 +++ b/w64/steamcore.h
 @@ -76,11 +76,18 @@ static int st_pipe_ok(void) {
@@ -1855,8 +1855,8 @@ index 17b61fd..63f9818 100644
      st_mac.tried = 1;
      st_appid();
 +#ifdef STEAM_LOCAL
-+    /* Offline, self-contained Steam backend: no Steam app, no sign-in, no network. */
-+    { const char *o = getenv("CARROTS_STEAM_OFFLINE"); if (o && strcmp(o, "0")) { st_local_setup(); pthread_mutex_unlock(&st_mu); return; } }
++    /* Self-contained offline Steam backend: no Steam app, client, sign-in, license or network. Always on. */
++    st_local_setup(); pthread_mutex_unlock(&st_mu); return;
 +#endif
      char path[1200]; const char *e = getenv("DAISY_STEAMCLIENT");
      if (e) snprintf(path, sizeof path, "%s", e);

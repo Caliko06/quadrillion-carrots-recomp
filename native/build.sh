@@ -5,6 +5,7 @@
 # Lifted objects are kept in build/daisy-src/build/app_Carrots/pre and reused by name: delete that folder after
 # changing the lifter (build/daisy-src/pe2mac). After changing only the runtime (w64/), native/relink.py is enough.
 R="$(cd "$(dirname "$0")/.." && pwd)"; D="${CARROTS_OUT:-$R/native/build/daisy}"; mkdir -p "$D/home" "$D/empty"
+V="$R/build/shaders/venv/bin"; [ -x "$V/python" ] && { PATH="$V:$PATH"; export PATH; }
 # the measured configuration: imprecise memory faults, weak ordering, -O2, native C library copies
 export DAISY_A64_PRECISE="${DAISY_A64_PRECISE:-0}" DAISY_A64_ORDER="${DAISY_A64_ORDER:-fast}" DAISY_A64_OPT="${DAISY_A64_OPT:--O2}"
 [ -f "$R/build/symbols/crt.txt" ] && export DAISY_A64_CRT="${DAISY_A64_CRT:-$R/build/symbols/crt.txt}"

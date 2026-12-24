@@ -27,7 +27,6 @@ if [ "${MAC_FARM:-0}" = 1 ]; then
 fi
 : >player.log
 # the app's own launcher (launch.c) with the tests' folders; sound is mixed and measured but never reaches the speakers
-export DAISY_STEAMCLIENT="$HOME/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamclient.dylib"
 export HOME="$PWD/home" CFFIXED_USER_HOME="$PWD/home" W64_ROOT="$PWD/data" W64_MUTE=1 MAC_LOG="$PWD/player.log"
 ulimit -c 0
 ./UnityPlayer.app/Contents/MacOS/Carrots ${MAC_WIDTH:+-screen-fullscreen "${MAC_FULL:-1}" -screen-width "$MAC_WIDTH" -screen-height "$MAC_HEIGHT"} "$@" >run.log 2>&1 &

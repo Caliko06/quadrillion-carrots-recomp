@@ -3,6 +3,7 @@
 # uses crt.txt, profiles use UnityPlayer.sym. Needs llvm (brew install llvm) and python3 with capstone.
 set -eu
 R="$(cd "$(dirname "$0")/.." && pwd)"; S="$R/build/symbols"; mkdir -p "$S"
+V="$R/build/shaders/venv/bin"; [ -x "$V/python" ] && { PATH="$V:$PATH"; export PATH; }
 LLVM="${LLVM:-/opt/homebrew/opt/llvm/bin}"
 # the PDB name and id of this UnityPlayer.dll, from its debug directory
 U="$(python3 -I -B - "$R/game/UnityPlayer.dll" <<'PY'

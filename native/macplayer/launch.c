@@ -60,10 +60,8 @@ int main(int argc,char **argv){
     if(!getenv("CFFIXED_USER_HOME")){setenv("CFFIXED_USER_HOME",home,1);setenv("HOME",home,1);}
     setenv("W64_ROOT",join(self,"/data"),0);
     setenv("W64_NOALERT","1",0); setenv("W64_EAGER","1",0);
-    setenv("SteamAppId","5152560",0); setenv("SteamGameId","5152560",0);
-    setenv("CARROTS_STEAM_OFFLINE","1",0);              // local Steam backend: no Steam app, account or network (nothing of Steam is read:
-                                                         // tested with Steam's app and folders and the network denied by a sandbox)
-    setenv("CARROTS_STEAM_READONLY","1",0);              // no achievements or stats are sent to the account
+    // The lifted runtime answers the game's Steam API calls in-process (w64/steam64.m): no Steam client,
+    // account, license or network is used or required.
     // Present from CAMetalDisplayLink: 77 -> 59 ms from input to screen, no held frames (native/tools/glass.swift)
     setenv("UNITY_USE_METAL_DISPLAY_LINK","1",0);
     char *insert=join(contents,"/Frameworks/Startup.dylib");
