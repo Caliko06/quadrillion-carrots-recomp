@@ -1,9 +1,9 @@
 #!/bin/bash
 # Disassemble functions of the original UnityPlayer.dll by name or rva, calls named. usage: native/tools/windis.sh <rva_hex|regex>
-R=/Users/angeldamian/RE-CARROTS; S=$R/build/symbols/UnityPlayer.sym
-python3 -I - "$1" <<'P'
-import re,subprocess,sys,bisect,struct
-R='/Users/angeldamian/RE-CARROTS'; D=R+'/build/lab/claude/game/UnityPlayer.dll'
+R="$(cd "$(dirname "$0")/../.." && pwd)"; S=$R/build/symbols/UnityPlayer.sym
+CARROTS_ROOT="$R" python3 -I - "$1" <<'P'
+import os,re,subprocess,sys,bisect,struct
+R=os.environ['CARROTS_ROOT']; D=R+'/game/UnityPlayer.dll'
 B=0x180000000; S=[]
 for l in open(R+'/build/symbols/UnityPlayer.sym'):
     a,_,n=l.rstrip('\n').partition(' ')

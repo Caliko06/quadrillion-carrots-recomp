@@ -14,10 +14,11 @@ if [ "${1:-}" != --open ] || [ ! -d "$APP" ]; then
   SAVE="$P/home/Library/Application Support/OWN IT SOLUTIONS/Quadrillion Carrots"
   mkdir -p "$P/data" "$P/home/Library/Logs"
   if [ ! -d "$SAVE/Game" ]; then 
-    G="OWN IT SOLUTIONS/Quadrillion Carrots"; from="$R/build/save-backup"
-    for d in "$R/build/fex/prefix/drive_c/users/$USER/AppData/LocalLow/$G" "$R/native/build/play/data/AppData/$G"; do
-      [ "$d/Game/World.bin" -nt "$from/Game/World.bin" ] && from="$d"; done
-    mkdir -p "$SAVE"; cp -R "$from/Game" "$from/Platform" "$SAVE/"; echo "partida copiada de: $from"; fi
+    G="OWN IT SOLUTIONS/Quadrillion Carrots"; from=""
+    for d in "$R/build/fex/prefix/drive_c/users/$USER/AppData/LocalLow/$G" "$R/native/build/play/data/AppData/$G" "$R/build/save-backup"; do
+      [ -f "$d/Game/World.bin" ] || continue
+      if [ -z "$from" ] || [ "$d/Game/World.bin" -nt "$from/Game/World.bin" ]; then from="$d"; fi; done
+    if [ -n "$from" ]; then mkdir -p "$SAVE"; cp -R "$from/Game" "$from/Platform" "$SAVE/"; echo "partida copiada de: $from"; fi; fi
   rm -rf "$P/next.app"; cp -cR "$B/UnityPlayer.app" "$NEXT"
   [ -n "$BUSY" ] && { echo "lista: entra en cuanto cierres el juego y lo abras con native/mac.sh --open"; exit 0; }
   rm -rf "$P/Quadrillion Carrots.app"; mv "$NEXT" "$APP"
