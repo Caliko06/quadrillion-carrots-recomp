@@ -80,7 +80,7 @@ fi
 if ! step_done shaders; then
   say "shaders: D3D11 -> Metal (native/shaders/macmetal.py, $JOBS parallel workers)"
   mkdir -p build/macshaders
-  ( cd build/macshaders && ../shaders/venv/bin/python -I ../../native/shaders/macmetal.py convert ../../game/Quadrillion_Carrots_Data merged --jobs "$JOBS" )
+  "$B/shaders/venv/bin/python" -I native/shaders/macmetal.py convert game/Quadrillion_Carrots_Data build/macshaders/merged --jobs "$JOBS"
   mark_done shaders
 fi
 

@@ -372,10 +372,13 @@ class Converter:
         if kind == 'vs': m['channels'] = vertex_channels(g['channels'], dxbc.Shader(code).isgn)
         return blob.write_program(m), digest
 
-    def shader(s, t):
-        """add platform 14 to one Shader typetree, in place; returns True when anything was added"""
+    def shader(s, t, translate=None):
+        """add platform 14 to one Shader typetree, in place; returns True when anything was added.
+        translate: optional callable(commons, specs) -> results used for parallel runs; with None every program is
+        translated in this process. specs are (common index, code record, params, kind) in original order."""
         if 4 not in t['platforms'] or 14 in t['platforms']: return False
         from census import segments, containers
+        import copy
         import lz4.block
         pi = t['platforms'].index(4)
         segs = list(segments(t, pi)); recs = blob.records(segs[0])
@@ -384,6 +387,7 @@ class Converter:
         def put(b):
             if b not in index: index[b] = len(out); out.append(b)
             return index[b]
+        commons, common_ids, specs, meta, groups = [], {}, [], [], {}
         name = t['m_ParsedForm']['m_Name']
         for si, ss in enumerate(t['m_ParsedForm']['m_SubShaders']):
             for pi_, ps in enumerate(ss['m_Passes']):
@@ -391,8 +395,14 @@ class Converter:
                     if not stage.startswith('prog') or not isinstance(prog, dict) or 'm_PlayerSubPrograms' not in prog: continue
                     if prog['m_SubPrograms']: s.stats['legacy subprogram list'] += 1
                     stage_common(prog, lambda i: blob.read_params(raw(i)))
-                    for gi, (grp, pbi) in enumerate(zip(prog['m_PlayerSubPrograms'], prog['m_ParameterBlobIndices'])):
-                        new, newp = [], []
+                    common = copy.deepcopy(prog['m_CommonParameters'])   # snapshot before _d3d_slot/_d3d_cb are removed
+                    ck = id(common)
+                    if ck not in common_ids:
+                        common_ids[ck] = len(commons); commons.append(common)
+                    ci = common_ids[ck]
+                    for grp, pbi in zip(prog['m_PlayerSubPrograms'], prog['m_ParameterBlobIndices']):
+                        gid = id(grp)
+                        if gid not in groups: groups[gid] = (grp, pbi, [], [])
                         for e, pb in zip(grp, pbi):
                             ty = e['m_GpuProgramType']
                             if ty not in D3D_VS + D3D_PS:
@@ -400,19 +410,35 @@ class Converter:
                                 continue
                             kind = 'vs' if ty in D3D_VS else 'ps'
                             s.stats['d3d11 ' + kind] += 1
-                            params = blob.read_params(raw(pb))
-                            try:
-                                rec, digest = s.program(raw(e['m_BlobIndex']), params, prog['m_CommonParameters'], kind)
-                                mp = metal_params(params, merged(params, prog['m_CommonParameters']))
-                            except Unsupported:
-                                s.stats['failed ' + kind] += 1; continue
-                            s.stats['metal ' + kind] += 1
-                            ne = dict(e); ne['m_GpuProgramType'] = METAL_VS if kind == 'vs' else METAL_FS
-                            ne['m_BlobIndex'] = put(rec); new.append(ne); newp.append(put(mp))
-                            if s.used is not None and fnv(next(containers(raw(e['m_BlobIndex'])))[0]) in s.used:
-                                s.stats['used ' + kind + ' converted'] += 1
-                        grp.extend(new); pbi.extend(newp)
+                            specs.append((ci, raw(e['m_BlobIndex']), blob.read_params(raw(pb)), kind))
+                            meta.append((gid, e, pb))
                     for k in ('_d3d_slot', '_d3d_cb'): prog['m_CommonParameters'].pop(k, None)
+        if not specs: return False
+        if translate is None:
+            results = []
+            for ci, code_rec, params, kind in specs:
+                common = commons[ci]
+                try:
+                    rec, digest = s.program(code_rec, params, common, kind)
+                    results.append((rec, digest, metal_params(params, merged(params, common)), None))
+                except Unsupported as e:
+                    results.append((None, None, None, str(e)))
+                except Exception as e:
+                    results.append((None, None, None, f'{type(e).__name__}: {e}'))
+        else:
+            results = translate(commons, specs)
+        for (ci, code_rec, params, kind), (gid, e, pb), (rec, digest, mp, why) in zip(specs, meta, results):
+            if why is not None:
+                if translate is not None: s.fail[why.split(':')[0][:60]] += 1
+                s.stats['failed ' + kind] += 1; continue
+            s.stats['metal ' + kind] += 1
+            grp, pbi, new, newp = groups[gid]
+            ne = dict(e); ne['m_GpuProgramType'] = METAL_VS if kind == 'vs' else METAL_FS
+            ne['m_BlobIndex'] = put(rec); new.append(ne); newp.append(put(mp))
+            if s.used is not None and fnv(next(containers(code_rec))[0]) in s.used:
+                s.stats['used ' + kind + ' converted'] += 1
+        for grp, pbi, new, newp in groups.values():
+            grp.extend(new); pbi.extend(newp)
         if not out: return False
         replace_blob(t, out)
         return True
@@ -456,6 +482,7 @@ def learned(path):
 
 
 _WORKER = None
+CHUNK_JOBS = 64   # programs per worker task: the stage's common parameters are pickled once per chunk, not per program
 
 
 def _worker_init(used_path):
@@ -463,15 +490,19 @@ def _worker_init(used_path):
     _WORKER = Converter(learned(used_path) if used_path else None)
 
 
-def _worker_run(task):
-    kind, t = task
-    conv = _WORKER
-    before = conv.stats.copy(); before_fail = conv.fail.copy()
-    try:
-        changed = conv.shader(t) if kind == 'Shader' else conv.compute(t)
-    except Exception as e:
-        return False, None, dict(conv.stats - before), dict(conv.fail - before_fail), f'{type(e).__name__}: {e}'
-    return bool(changed), (t if changed else None), dict(conv.stats - before), dict(conv.fail - before_fail), None
+def _chunk_worker(task):
+    """Translate a chunk of programs that share one stage's common parameters; returns [(index, result or error)]."""
+    common, items = task
+    out = []
+    for idx, code_rec, params, kind in items:
+        try:
+            rec, digest = _WORKER.program(code_rec, params, common, kind)
+            out.append((idx, (rec, digest, metal_params(params, merged(params, common)), None)))
+        except Unsupported as e:
+            out.append((idx, (None, None, None, str(e))))
+        except Exception as e:
+            out.append((idx, (None, None, None, f'{type(e).__name__}: {e}')))
+    return out
 
 
 def convert(data, out, used=None, files=None, jobs=1):
@@ -483,36 +514,40 @@ def convert(data, out, used=None, files=None, jobs=1):
     report = {}
     pool = None
     if jobs > 1:
-        # Translation is pure Python and CPU-bound: one process per core turns the ~1 h serial pass into minutes.
-        # Every worker owns its Converter (and program cache); the parent loads/saves Unity objects in order, so the
-        # output bytes are identical to --jobs 1.
+        # Translation is pure Python and CPU-bound: one process per core turns the big asset from ~1 h into minutes.
+        # Programs of one Shader are translated in worker chunks and applied in their original order, so --jobs N
+        # gives byte-identical output to --jobs 1.
         pool = concurrent.futures.ProcessPoolExecutor(
             max_workers=jobs, mp_context=multiprocessing.get_context('spawn'),
             initializer=_worker_init, initargs=(used_path,))
+
+        def translate(commons, specs):
+            buckets = {}
+            for idx, (ci, code_rec, params, kind) in enumerate(specs):
+                buckets.setdefault(ci, []).append((idx, code_rec, params, kind))
+            chunks = []
+            for ci, items in buckets.items():
+                for s in range(0, len(items), CHUNK_JOBS):
+                    chunks.append((commons[ci], items[s:s + CHUNK_JOBS]))
+            results = [None] * len(specs)
+            for done in pool.map(_chunk_worker, chunks, chunksize=1):
+                for idx, r in done: results[idx] = r
+            return results
     try:
         for path in input_files(data):
             rel = path.relative_to(data)
             if files and str(rel) not in files: continue
             env = UnityPy.load(str(path)); changed = 0
-            objects = list(env.objects)
-            for obj in objects:
+            for obj in env.objects:
                 if obj.class_id == 55640938: changed += warmup(obj)   # GraphicsStateCollection
-            shader_objs = [o for o in objects if o.type.name in ('Shader', 'ComputeShader')]
-            if pool is None:
-                for obj in shader_objs:
-                    t = obj.read_typetree()
-                    if (conv.shader if obj.type.name == 'Shader' else conv.compute)(t):
-                        obj.save_typetree(t); changed += 1
-            else:
-                step = max(2 * jobs, 8)
-                for start in range(0, len(shader_objs), step):
-                    chunk = shader_objs[start:start + step]
-                    tasks = [(o.type.name, o.read_typetree()) for o in chunk]
-                    for obj, (ok, t, stats, fails, err) in zip(chunk, pool.map(_worker_run, tasks, chunksize=1)):
-                        conv.stats.update(stats); conv.fail.update(fails)
-                        if err: print(f'{rel}: {obj.type.name}: {err}', file=sys.stderr, flush=True)
-                        if ok and t is not None:
-                            obj.save_typetree(t); changed += 1
+                if obj.type.name not in ('Shader', 'ComputeShader'): continue
+                t = obj.read_typetree()
+                if obj.type.name == 'Shader':
+                    ok = conv.shader(t, translate) if pool is not None else conv.shader(t)
+                else:
+                    ok = conv.compute(t)
+                if ok:
+                    obj.save_typetree(t); changed += 1
             report[str(rel)] = changed
             if changed:
                 dst = out / rel; dst.parent.mkdir(parents=True, exist_ok=True)

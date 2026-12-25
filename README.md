@@ -162,8 +162,8 @@ native/symbols.sh
 
 # 5. Shaders: D3D11 -> Metal (build/macshaders/merged + convert-report.json)
 mkdir -p build/macshaders
-(cd build/macshaders && ../shaders/venv/bin/python -I \
-  ../../native/shaders/macmetal.py convert ../../game/Quadrillion_Carrots_Data merged --jobs 8)
+build/shaders/venv/bin/python -I native/shaders/macmetal.py convert \
+  game/Quadrillion_Carrots_Data build/macshaders/merged --jobs 8
 
 # 6. Lift GameAssembly/baselib to ARM64 (long; DAISY_SRC_ONLY stops after the lifted objects)
 DAISY_OMIT=unityplayer.dll DAISY_SRC_ONLY=1 native/build.sh
