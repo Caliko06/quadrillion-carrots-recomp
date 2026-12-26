@@ -1,82 +1,40 @@
-# Quadrillion Carrots — Apple Silicon recomp
+# Quadrillion Carrots for Apple Silicon
 
-[![Release](https://img.shields.io/github/v/release/Caliko06/quadrillion-carrots-recomp?label=release)](https://github.com/Caliko06/quadrillion-carrots-recomp/releases/latest)
-[![Platform](https://img.shields.io/badge/platform-macOS%2014%2B%20arm64-black)](#requirements)
-[![No Steam](https://img.shields.io/badge/Steam-not%20required-1b2838)](#what-self-contained-means)
-[![License](https://img.shields.io/badge/source-MIT-blue)](LICENSE)
-
-**Download and play.** A self-contained native Apple Silicon build of **Quadrillion Carrots** (game build 27552034). The release ships its own recompiled app and data, so a player needs nothing else: no Steam client, no Steam account, no copy of the game from Steam, no extra files, no network. Download the app, open it, play.
+Native ARM64 recomp of Quadrillion Carrots (build 27552034). The app is self-contained: download it, open it, play. No Steam, no account, no copy of the game, no network, nothing else to install.
 
 <p>
 <img src="docs/screens/menu.jpg" alt="Quadrillion Carrots main menu running natively on Apple Silicon" width="49%">
 <img src="docs/screens/farm.jpg" alt="Quadrillion Carrots farm gameplay running natively on Apple Silicon" width="49%">
 </p>
 
-## Install (1 to 3 clicks)
+## Install
 
-### Recommended: official one-line installer
-
-Click **Copy**, open Terminal (`Cmd+Space`, type `Terminal`, press Return), paste with `Cmd+V`, press Return:
+Easiest way, from a terminal:
 
 ```sh
 curl -fsSL https://github.com/Caliko06/quadrillion-carrots-recomp/releases/latest/download/install.sh | bash
 ```
 
-No Gatekeeper dialog. The installer:
+It pulls the DMG from the latest release, checks the sha256, drops `Quadrillion Carrots.app` into `/Applications` (or `~/Applications` if it can't write there) and opens the game. No sudo, no background service, no telemetry. The script is short and lives at `native/install_release.sh` (same file is attached to the release as `install.sh`), so read it first if you want.
 
-1. downloads `QuadrillionCarrots-macOS-arm64.dmg` from this repository's GitHub Release;
-2. verifies its SHA-256 against the release `SHA256SUMS`;
-3. installs `Quadrillion Carrots.app` to `/Applications`, or to `~/Applications` when `/Applications` is not writable;
-4. removes the quarantine attribute and opens the game.
+Prefer a normal download? Grab `QuadrillionCarrots-macOS-arm64.dmg` from the [latest release](https://github.com/Caliko06/quadrillion-carrots-recomp/releases/latest), drag the app to Applications and open it. I don't have a paid Apple Developer ID, so it's ad-hoc signed and macOS will complain the first time ("Apple could not verify..."). Click Done, then go to System Settings > Privacy & Security > Security > Open Anyway, confirm and put your password or Touch ID. It's once per copy. On macOS 15+ right-click > Open doesn't work anymore, sadly.
 
-It does not use `sudo`, ask for an administrator password, install a background service, collect telemetry, or touch Steam or game folders. The script is short and public: [`native/install_release.sh`](native/install_release.sh), attached to the release as `install.sh`. Read it before running it if you want.
+Needs an M1 or newer, macOS 14+, around 6 GB free while installing (1.4 GB DMG, 3.4 GB app). 8 GB RAM runs with the low-memory tier but it will swap; 16 GB is the comfy spot. Saves, logs and learned shaders go to `~/Library/Application Support/QuadrillionCarrots-Mac`. Recording is off unless you set `MAC_RECORD=1`.
 
-**Why a Terminal command?** macOS blocks apps downloaded from a browser unless they are signed with a paid Apple Developer ID. This project does not have one, so the one-line installer fetches the DMG with `curl` and checks its checksum, which keeps the install to 1 to 3 clicks with no warning dialog. Nothing else is needed.
+To uninstall just drag the app to the Trash. If you also want saves and logs gone: `rm -rf ~/Library/Application\ Support/QuadrillionCarrots-Mac`.
 
-### Manual DMG (fallback)
+## What "self-contained" actually means
 
-1. Download [QuadrillionCarrots-macOS-arm64.dmg](https://github.com/Caliko06/quadrillion-carrots-recomp/releases/latest/download/QuadrillionCarrots-macOS-arm64.dmg).
-2. Open the DMG and drag **Quadrillion Carrots** to Applications (or `~/Applications` if you are not an administrator).
-3. Open the app. On first launch from a browser download, macOS shows the Gatekeeper warning because the app is ad-hoc signed: click **Done** (not **Move to Trash**), open **System Settings > Privacy & Security > Security**, click **Open Anyway**, confirm **Open**, and authenticate once. On macOS 15+, right-click > Open no longer bypasses this. The DMG includes the same steps in `COMO ABRIR.txt`.
-
-| Route | Clicks | Gatekeeper dialog | Admin password |
-|---|---|---|---|
-| One-line installer | 1 to 3 | No | No |
-| Manual DMG (browser download) | 11 to 15 depending on macOS | Yes, once | Biometric or login password once |
-
-Full step-by-step and troubleshooting: [docs/INSTALL.md](docs/INSTALL.md).
-
-### Requirements
-
-- Apple Silicon Mac (M1 or newer; tested on M4 and M5) on macOS 14 or later. Intel Macs are not supported.
-- About 6 GB free disk space during install (1.4 GB DMG plus 3.4 GB app; delete the DMG afterward to reclaim it). The installed app is about 3.4 GB.
-- 8 GB RAM works through the low-memory tier, but the game will swap: the measured world footprint was 8.5 GB on a 16 GB M4. Render size is capped at 1920 on M4, 1600 on base M2, and 1280 on base M1 and machines with 9 GB or less. 16 GB is recommended.
-- No Steam, account, network connection, Xcode, or Homebrew for players.
-
-### First run, saves, and offline use
-
-- Saves, logs, and learned shaders go to `~/Library/Application Support/QuadrillionCarrots-Mac`. Session recording is off by default; set `MAC_RECORD=1` to opt in.
-- The release is offline: the Steam API layer is built in and answers locally (no achievements, cloud saves, or online features). No network connection is used to play.
-- First launch hitches: measured 3 to 4 seconds of accumulated main-thread stalls in the first 22 seconds, with individual frames of 0.2 to 0.9 seconds (pipeline archive loading, audio decode, first NavMesh spawn). See [Results](#results).
-- Game build: 27552034.
-
-### Uninstall
-
-1. Quit the game and drag `/Applications/Quadrillion Carrots.app` (or `~/Applications/Quadrillion Carrots.app`) to the Trash.
-2. Optional, to remove saves, logs, and caches: `rm -rf ~/Library/Application\ Support/QuadrillionCarrots-Mac`
-
-## What self-contained means
-
-- **No Steam, at all.** No Steam client, account, sign-in, license check, appmanifest, Steam library, or network is used to build or play. The lifted runtime answers the game's Steam API calls in-process with its own local implementation (`w64/steam64.m` in the DAISY patch): ownership, user id, stats, and achievements are fixed local answers.
-- **No game copy needed.** The release app carries its own recompiled runtime and data inside `Contents/Resources/Game` and `Contents/Resources/Data`. It does not read, copy, ask for, or depend on files from Steam or from any separate game folder. Nothing is downloaded at play time.
-- **Open source.** The source code, build scripts, and release scripts are in this repository (MIT, plus the DAISY notice in [NOTICE.md](NOTICE.md)). Releases are built from the tagged source with `native/release.sh` and published with `SHA256SUMS`.
-- **Small footprint at rest.** The app is about 3.4 GB installed; the DMG is about 1.4 GB. Uninstalling is dragging the app to the Trash.
+- **No Steam.** No client, account, sign-in, license check or network. The lifted runtime answers the game's Steam API calls locally (`w64/steam64.m` in the DAISY patch), so ownership, user id, stats and achievements are just fixed local answers.
+- **No game copy needed.** The release app carries its own recompiled runtime and data inside the bundle. It doesn't read, copy, ask for or depend on Steam files or any separate game folder, and nothing gets downloaded while you play.
+- **No network at play time.** It just runs offline.
+- **Source is open.** The git repo is code and build scripts only (MIT, plus the DAISY notice in [NOTICE.md](NOTICE.md)). Releases are built from the tagged source with `native/release.sh` and published with `SHA256SUMS`.
 
 ## How it works
 
-The Windows x86-64 game code is lifted ahead of time to ARM64 and runs inside the official macOS ARM64 Unity player, with the game's Direct3D 11 shaders translated to Metal. No emulator or runtime translation is in the hot path.
+The Windows x86-64 game code is lifted ahead of time to ARM64 and runs inside the official macOS ARM64 Unity player, with the game's Direct3D 11 shaders translated to Metal. No emulator or runtime translation in the hot path.
 
-The source tree in git contains only code and build scripts; to rebuild from source you provide the input files in `game/` (ignored by git). The prebuilt release app is self-contained and needs none of that. See [From a fresh clone](#from-a-fresh-clone) and [NOTICE.md](NOTICE.md).
+To build from source you still need to drop the input files in `game/` (ignored by git). The prebuilt release doesn't need any of that. More in [From a fresh clone](#from-a-fresh-clone).
 
 ## Results
 
