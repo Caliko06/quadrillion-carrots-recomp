@@ -14,7 +14,8 @@ static int trace;
 static void (*record)(const char *,float);
 static void garbage(const char *name){ if(!record) return; char s[48]; const char *n=strrchr(name,'.'); snprintf(s,sizeof s,"!false %s",n?n+1:name); record(s,0); }
 static void start(void) {
-    if(!getenv("W64_ROOT") || !getenv("CARROTS_STEAM_READONLY")) _exit(98);
+    if(!getenv("W64_ROOT")) _exit(98);
+    w64_offline = 1;   // single player: lifted game sockets reach loopback only (w64/net.c)
     trace = getenv("MAC_TRACE") != NULL;
     if(getenv("MAC_BOX")) record=dlsym(RTLD_DEFAULT,"box_engine");
     static char *args[2];

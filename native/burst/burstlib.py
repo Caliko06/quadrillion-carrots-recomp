@@ -80,12 +80,12 @@ with open(out + '/exports.c', 'w') as f:   # each entry point the player looks u
     for n in hashes:
         f.write(f'E u64 E_{n}(u64 a,u64 b,u64 d,u64 e,u64 g,u64 h,u64 i,u64 j) __asm__("_{n}");\n'
                 f'u64 E_{n}(u64 a,u64 b,u64 d,u64 e,u64 g,u64 h,u64 i,u64 j){{return burst_enter({ex[n]:#x},a,b,d,e,g,h,i,j);}}\n')
-flags = ['-arch', 'arm64', '-O2', '-ffp-contract=off', '-fno-strict-aliasing', '-w', '-I', root + '/native']
+flags = ['-arch', 'arm64', '-mmacosx-version-min=14.0', '-O2', '-ffp-contract=off', '-fno-strict-aliasing', '-w', '-I', root + '/native']
 subprocess.run(['clang', *flags, '-c', out + '/lifted.c', '-o', out + '/lifted.o'], check=True)
 subprocess.run(['clang', *flags, '-c', here + '/rt.c', '-o', out + '/rt.o'], check=True)
 subprocess.run(['clang', *flags, '-c', out + '/exports.c', '-o', out + '/entries.o'], check=True)
-subprocess.run(['clang', '-arch', 'arm64', '-c', out + '/exports.s', '-o', out + '/exports.o'], check=True, cwd=out)
-subprocess.run(['clang', '-arch', 'arm64', '-dynamiclib', '-o', out + '/lib_burst_generated.bundle', out + '/rt.o', out + '/lifted.o', out + '/entries.o', out + '/exports.o',
+subprocess.run(['clang', '-arch', 'arm64', '-mmacosx-version-min=14.0', '-c', out + '/exports.s', '-o', out + '/exports.o'], check=True, cwd=out)
+subprocess.run(['clang', '-arch', 'arm64', '-mmacosx-version-min=14.0', '-dynamiclib', '-o', out + '/lib_burst_generated.bundle', out + '/rt.o', out + '/lifted.o', out + '/entries.o', out + '/exports.o',
                 '-Wl,-install_name,@rpath/lib_burst_generated.bundle'], check=True)
 subprocess.run(['codesign', '-fs', '-', out + '/lib_burst_generated.bundle'], check=True)
 print('built', out + '/lib_burst_generated.bundle', len(hashes), 'entry points')

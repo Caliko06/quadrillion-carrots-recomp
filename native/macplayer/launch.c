@@ -1,9 +1,15 @@
 // The app's main executable: prepares the environment and becomes Unity's player (same process, same bundle).
-// Layout: <root>/<Name>.app, <root>/data (Windows root the lifted code sees), <root>/home (save and preferences).
+// Two layouts work with the same binary:
+//   standalone (the downloadable app): the lifted game files travel inside the bundle in Contents/Resources/Game
+//     (GameAssembly.dll, baselib.dll, Quadrillion_Carrots_Data -> ../Data); saves, logs, sessions and learnt
+//     shaders live in ~/Library/Application Support/QuadrillionCarrots-Mac so the app can sit anywhere, even
+//     read-only (App Translocation) and a download needs nothing beside the .app.
+//   legacy (<root>/<Name>.app with a complete <root>/data and no bundled game): only old dev builds.
 // Anything already set in the environment wins, so the tests run this same program with their own folders.
 #include <CoreGraphics/CoreGraphics.h>
 #include <mach-o/dyld.h>
 #include <limits.h>
+#include <pwd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,7 +22,18 @@
 #include <signal.h>
 #include <sys/sysctl.h>
 static char *join(const char *a,const char *b){char *r;asprintf(&r,"%s%s",a,b);return r;}
-static int dated(const struct dirent *d){return d->d_name[0]=='2' && strlen(d->d_name)==15;}
+static void mkdir_p(const char *path){
+    char *p=strdup(path); if(!p) return;
+    for(char *s=p+1;*s;s++) if(*s=='/'){ *s=0; mkdir(p,0755); *s='/'; }
+    mkdir(p,0755); free(p);
+}
+static int dated(const struct dirent *d){size_t n=strlen(d->d_name); return d->d_name[0]=='2' && n>=15 && d->d_name[8]=='-' && (n==15 || d->d_name[15]=='-');}
+static int has_game(const char *dir){
+    if(!dir || !*dir) return 0;
+    const char *need[]={"/GameAssembly.dll","/baselib.dll","/Quadrillion_Carrots_Data/il2cpp_data/Metadata/global-metadata.dat"};
+    for(size_t i=0;i<sizeof need/sizeof *need;i++){ char *p=join(dir,need[i]); int ok=access(p,F_OK)==0; free(p); if(!ok) return 0; }
+    return 1;
+}
 // The log never makes the game wait for the disk. Unity, the lifted runtime and the bridge write stdout/stderr
 // unbuffered, one write() per line, from the main thread too; with the disk full and swapping those writes stalled
 // for tens of ms (25% of the main thread's stall samples in session 20261217-190858 were in write() from vfprintf).
@@ -47,18 +64,45 @@ int main(int argc,char **argv){
     for(int i=0;i<2;i++) *strrchr(self,'/')=0;           // <root>/<Name>.app/Contents
     char *contents=strdup(self);
     for(int i=0;i<2;i++) *strrchr(self,'/')=0;           // <root>
-    char *home=join(self,"/home");
-    // Every session keeps its own folder, <root>/sessions/<date>: the log and the recorder's file (blackbox.h). The last 12 stay.
+    // Standalone: game data travels inside the bundle and always wins, so a stray sibling data/ folder
+    // cannot hijack it. Legacy (old dev builds without bundled data): complete <root>/data next to the .app.
+    char *bundled=join(contents,"/Resources/Game");
+    char *legacy_data=join(self,"/data");
+    int legacy=!has_game(bundled) && has_game(legacy_data);
+    char *base;
+    if(legacy) base=strdup(self);
+    else {
+        const char *realhome=NULL; struct passwd *pw=getpwuid(getuid());
+        if(pw && pw->pw_dir && *pw->pw_dir) realhome=pw->pw_dir;
+        if(!realhome) realhome=getenv("HOME");
+        const char *over=getenv("MAC_USER_ROOT");          // tests / portable installs; Finder launches ignore it
+        if(over && *over) base=strdup(over);
+        else if(realhome) base=join(realhome,"/Library/Application Support/QuadrillionCarrots-Mac");
+        else return 1;
+    }
+    char *home=join(base,"/home");
+    mkdir_p(join(home,"/Library/Logs"));
+    // Every session keeps its own folder, <base>/sessions/<date>-<pid>: the log, and the recorder's file only when
+    // MAC_RECORD=1 (blackbox.h). The last 12 stay.
     const char *log=getenv("MAC_LOG");
     if(!log){
-        char stamp[32],*all=join(self,"/sessions"),*dir; time_t now=time(NULL); strftime(stamp,sizeof stamp,"/%Y%m%d-%H%M%S",localtime(&now));
-        mkdir(all,0755); dir=join(all,stamp); mkdir(dir,0755); log=join(dir,"/Player.log"); setenv("MAC_BOX",join(dir,"/box.bin"),0);
-        char *link=join(self,"/Player.log"); unlink(link); symlink(log,link);
+        char stamp[32],full[64],*all=join(base,"/sessions"),*dir; time_t now=time(NULL);
+        strftime(stamp,sizeof stamp,"/%Y%m%d-%H%M%S",localtime(&now));
+        snprintf(full,sizeof full,"%s-%d",stamp,(int)getpid());
+        mkdir_p(all); dir=join(all,full); mkdir_p(dir); log=join(dir,"/Player.log");
+        if(getenv("MAC_RECORD")) setenv("MAC_BOX",join(dir,"/box.bin"),0);
+        char *link=join(base,"/Player.log"); unlink(link); symlink(log,link);
         struct dirent **list; int n=scandir(all,&list,dated,alphasort);
         for(int i=0;i<n-12;i++){ char *old=join(join(all,"/"),list[i]->d_name); unlink(join(old,"/Player.log")); unlink(join(old,"/box.bin")); rmdir(old); }
     }
+    setenv("MAC_LOG",log,0);   // injected lab tools (drive.m) read the log path from here; Finder launches do not set it
     if(!getenv("CFFIXED_USER_HOME")){setenv("CFFIXED_USER_HOME",home,1);setenv("HOME",home,1);}
-    setenv("W64_ROOT",join(self,"/data"),0);
+    else if(!getenv("HOME")) setenv("HOME",home,1);
+    if(!getenv("W64_ROOT")){
+        char *wroot=legacy?legacy_data:bundled;
+        if(!has_game(wroot)){ fprintf(stderr,"Carrots: game data not found in %s\n",wroot); return 1; }
+        setenv("W64_ROOT",wroot,1);
+    }
     setenv("W64_NOALERT","1",0); setenv("W64_EAGER","1",0);
     // The lifted runtime answers the game's Steam API calls in-process (w64/steam64.m): no Steam client,
     // account, license or network is used or required.

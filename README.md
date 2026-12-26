@@ -1,17 +1,71 @@
 # quadrillion-carrots-recomp
 
-Static recompilation toolkit and native ARM64 port of **Quadrillion Carrots** (Unity 6000.6.11f1, IL2CPP, Windows x86-64).
+Native Apple Silicon port of **Quadrillion Carrots** (Unity 6000.6.11f1, IL2CPP, game build 27552034) and the static recompilation toolkit behind it. No Steam client, account, sign-in, or network is used to play or build it.
+
+## Download and play
+
+Prebuilt `Quadrillion Carrots.app` for Apple Silicon Macs. Pick either route; both install the same self-contained app (about 3.5 GB, game data inside). No Steam, account, network connection, Xcode, or Homebrew is needed to play.
+
+### Option A: one-line installer (recommended)
+
+Open Terminal and run:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Caliko06/quadrillion-carrots-recomp/main/native/install_release.sh | bash
+```
+
+To open Terminal: press `Cmd+Space`, type `Terminal`, then press Return (or click Terminal in the Dock). The script downloads `QuadrillionCarrots-macOS-arm64.dmg` from the [latest release](https://github.com/Caliko06/quadrillion-carrots-recomp/releases/latest), checks it against `SHA256SUMS`, installs `Quadrillion Carrots.app` to `/Applications` (or `~/Applications`), removes the quarantine attribute, and opens the game. Because the DMG is fetched with `curl` and not through a browser, the Gatekeeper warning does not appear.
+
+### Option B: DMG drag
+
+1. Click [QuadrillionCarrots-macOS-arm64.dmg](https://github.com/Caliko06/quadrillion-carrots-recomp/releases/latest/download/QuadrillionCarrots-macOS-arm64.dmg) to download it (also listed under Assets on the [latest release](https://github.com/Caliko06/quadrillion-carrots-recomp/releases/latest)).
+2. Open the downloaded DMG and drag **Quadrillion Carrots** onto the **Applications** folder. If you are not an administrator, drag it to your own `~/Applications` folder (or run it from Downloads) instead.
+3. Open **Quadrillion Carrots** from Applications.
+
+The app is ad-hoc signed, not notarized by Apple, and there is no Apple Developer ID. On first launch from a browser download, macOS blocks it: click **Done** (not **Move to Trash**), open **System Settings > Privacy & Security > Security**, click **Open Anyway**, confirm **Open**, and authenticate with Touch ID or your password. On macOS 15 and later, right-click > Open no longer bypasses this. It is needed once per copy. The DMG includes the same steps in `COMO ABRIR.txt` (Spanish and English).
+
+### Click count
+
+Clicks are physical mouse clicks, starting with the browser already on this README or the latest release page.
+
+| Route | Clicks | What they are | Extra | Gatekeeper dialog on first launch |
+|---|---|---|---|---|
+| Option A: curl installer | 1 to 3 | Copy the command (1), open Terminal (0 via Spotlight, 1 from the Dock), paste and press Return | None | No |
+| Option B: DMG drag | 14 to 15 | Download link (1), open Downloads (1), open the DMG (2), drag to Applications (1), open Applications (1), open the app (2), dismiss the warning (1), Apple menu (1), System Settings (1), Privacy & Security (1), Open Anyway (1), confirm (1), Open (1) | Touch ID or password once | Yes |
+
+Option A is 1 click with Terminal via Spotlight and the code block copy button, 2 if Terminal is opened from the Dock, and up to 3 if you select the command by hand or click into Terminal to paste. Option B drops by one click if System Settings is already open (and by one more if a double-click counts as one action). Full notes and troubleshooting: [docs/INSTALL.md](docs/INSTALL.md).
+
+### Requirements
+
+- Apple Silicon Mac (M1 or newer; tested on M4 and M5) on macOS 14 or later. Intel Macs are not supported.
+- About 6 GB free disk space during install (1.5 GB DMG plus 3.5 GB app; delete the DMG afterward to reclaim it). The installed app is about 3.5 GB.
+- 8 GB RAM is supported by the low-memory tier, but the game will swap: the measured world footprint was 8.5 GB on a 16 GB M4. Render size is capped at 1920 on M4, 1600 on base M2, and 1280 on base M1 and machines with 9 GB or less. 16 GB is recommended.
+- No Steam, account, network connection, Xcode, or Homebrew for players.
+
+### First run, saves, and offline use
+
+- Saves, logs, and learned shaders go to `~/Library/Application Support/QuadrillionCarrots-Mac`. Session recording is off by default; set `MAC_RECORD=1` to opt in.
+- The game runs offline. The in-process Steam layer is local only: no achievements, cloud saves, or online features.
+- First launch hitches: measured 3 to 4 seconds of accumulated main-thread stalls in the first 22 seconds, with individual frames of 0.2 to 0.9 seconds (pipeline archive loading, audio decode, first NavMesh spawn). See [Results](#results).
+- Game build: 27552034.
+
+### Uninstall
+
+1. Quit the game, then drag `/Applications/Quadrillion Carrots.app` to the Trash (or `~/Applications/Quadrillion Carrots.app` if the installer used that location).
+2. Optional, to remove saves, logs, and caches: `rm -rf ~/Library/Application\ Support/QuadrillionCarrots-Mac`
+
+## What this is
 
 The Windows x86-64 game code is lifted ahead of time to ARM64 and runs inside the official macOS ARM64 Unity player, with the game's Direct3D 11 shaders translated to Metal. No emulator or runtime translation is in the hot path.
 
 **No Steam, at all.** No Steam client, account, sign-in, license check, appmanifest or network is used to build or play. The lifted runtime answers the game's Steam API calls in-process with its own local implementation (`w64/steam64.m` in the DAISY patch): ownership, user id, stats and achievements are fixed local answers, and no Steam library is loaded.
 
-![Quadrillion Carrots main menu running natively on Apple Silicon](docs/screens/menu.jpg)
-![Quadrillion Carrots farm gameplay running natively on Apple Silicon](docs/screens/farm.jpg)
-
-> **No game files are in this repository.** Put the game's Windows files in `game/` (ignored by git) to build. The game's files belong to their respective owners; see [License and notice](#license-and-notice).
+> **Source repository vs. release app.** The source tree does not contain game files; put the game's Windows files in `game/` (ignored by git) to build from source. The prebuilt release app bundles the game's data files so players do not need a separate copy to run it. The game's files belong to their respective owners; see [License and notice](#license-and-notice).
 
 ## Results
+
+![Quadrillion Carrots main menu running natively on Apple Silicon](docs/screens/menu.jpg)
+![Quadrillion Carrots farm gameplay running natively on Apple Silicon](docs/screens/farm.jpg)
 
 Measured on a Mac mini **Apple M4** (10-core GPU, 16 GB unified memory), 1920x1080, URP **High**, render scale 100%, shadow map 1024, using the installed Mac player (game build 27552034):
 
@@ -35,7 +89,7 @@ Honest limits, from the same sessions and lab measurements:
 
 ## From a fresh clone
 
-You need an Apple Silicon Mac (M1–M4, macOS 14+), Xcode command-line tools, Homebrew, and the game's Windows files in `game/`. Put a copy (or a symlink) of the game folder there:
+You need an Apple Silicon Mac (M1 or newer, macOS 14+), Xcode command-line tools, Homebrew, and the game's Windows files in `game/`. Put a copy (or a symlink) of the game folder there:
 
 ```text
 game/Quadrillion_Carrots.exe
@@ -127,6 +181,8 @@ More detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). The two Spanish worki
 
 | Path | What it is |
 |---|---|
+| `native/install_release.sh` | End-user installer: downloads the release DMG, verifies `SHA256SUMS`, installs to `/Applications` or `~/Applications`, removes quarantine, opens the game. |
+| `native/release.sh` | Builds the self-contained release app and `QuadrillionCarrots-macOS-arm64.dmg` from a built tree. |
 | `native/bootstrap.sh` | One-command resumable build from a fresh clone on Apple Silicon (steps below). |
 | `native/macplayer/` | Mac player: IL2CPP bridge, `Startup.dylib` sources, launcher, Python build/session tools, installer. |
 | `native/shaders/` | DXBC → Metal translation (`macmetal.py`), incremental game-update conversion (`update.py`), census/probe/extract research tools. |
@@ -214,6 +270,8 @@ The full checklist lives in [native/macplayer/README.md](native/macplayer/README
 
 ## License and notice
 
-The original code in this repository is MIT licensed; see [LICENSE](LICENSE). It does not include any part of Quadrillion Carrots; the game's binaries and data belong to their respective owners. No Steam component is included or used.
+The original source code in this repository is MIT licensed; see [LICENSE](LICENSE). The source tree and git history do not include any part of Quadrillion Carrots; the game's binaries and data belong to their respective owners, and building from source requires your own copy of the game.
 
-`native/patches/daisy-v1.3-carrots.diff` is a derived work of [DAISY](https://github.com/nullmoth/daisy) and is distributed under its license, **PolyForm Noncommercial 1.0.0** (Required Notice: Copyright (c) 2026 NullMoth Systems), not MIT. DAISY, Unity, HLSLcc, UnityPy, Capstone and pefile are not bundled; see [NOTICE.md](NOTICE.md) for the component and license table. Review the DAISY terms before redistributing any binary you build from it.
+The prebuilt release (`QuadrillionCarrots-macOS-arm64.dmg`) is different: the app bundles the game's data files so it can run without a separate install. Those game files remain the property of their rights holders and are not licensed under this repository's MIT license. The release app is provided as-is for personal use by owners of the game; no license to redistribute the game is granted. No Steam component is included or used.
+
+`native/patches/daisy-v1.3-carrots.diff` is a derived work of [DAISY](https://github.com/nullmoth/daisy) and is distributed under its license, **PolyForm Noncommercial 1.0.0** (Required Notice: Copyright (c) 2026 NullMoth Systems), not MIT. The release app includes code derived from DAISY and is distributed under those same noncommercial terms. DAISY, Unity, HLSLcc, UnityPy, Capstone and pefile are not bundled as source; see [NOTICE.md](NOTICE.md) for the component and license table. Review the DAISY terms before redistributing any binary you build from it.

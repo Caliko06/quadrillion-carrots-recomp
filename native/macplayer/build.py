@@ -52,6 +52,14 @@ for name in ['GameAssembly.dll','baselib.dll']:
     clone(root/'game'/name,guest/name)
 if not (guest/'Quadrillion_Carrots_Data').exists():
     (guest/'Quadrillion_Carrots_Data').symlink_to(data)
+# Self-contained copy inside the bundle: the downloadable .app runs alone, with no sibling data/ folder
+# (launch.c picks this folder when <root>/data does not exist). The symlink is relative so the app can be moved.
+game_dir = contents/'Resources/Game'
+game_dir.mkdir(exist_ok=True)
+for name in ['GameAssembly.dll','baselib.dll']:
+    if not (game_dir/name).exists(): clone(root/'game'/name, game_dir/name)
+glink = game_dir/'Quadrillion_Carrots_Data'
+if not glink.exists(): glink.symlink_to('../Data')
 save = guest/'AppData/OWN IT SOLUTIONS/Quadrillion Carrots'
 save.parent.mkdir(parents=True,exist_ok=True)
 seed = root/'build/save-backup'   # optional: a save copy to seed the clean game folder (ignored by git)
@@ -62,8 +70,8 @@ local.mkdir(parents=True, exist_ok=True)
 if seed.exists():
     for folder in ('Game','Platform'):
         clone(seed/folder, local/folder)
-run('clang','-O2','-dynamiclib','-fno-objc-arc','-Wno-deprecated-declarations',here/'bootstrap.m','-framework','Cocoa','-framework','AudioUnit','-framework','Metal','-framework','QuartzCore','-framework','IOKit','-lIOReport','-o',contents/'Frameworks/Startup.dylib')
-run('clang','-O2',here/'launch.c','-framework','CoreGraphics','-o',contents/'MacOS/Carrots')
+run('clang','-O2','-mmacosx-version-min=14.0','-dynamiclib','-fno-objc-arc','-Wno-deprecated-declarations','-Wl,-install_name,@rpath/Startup.dylib',here/'bootstrap.m','-framework','Cocoa','-framework','AudioUnit','-framework','Metal','-framework','QuartzCore','-framework','IOKit','-lIOReport','-o',contents/'Frameworks/Startup.dylib')
+run('clang','-O2','-mmacosx-version-min=14.0',here/'launch.c','-framework','CoreGraphics','-o',contents/'MacOS/Carrots')
 icon = root/'Quadrillion Carrots.app/Contents/Resources/QuadrillionCarrots.icns'
 if icon.exists(): run('cp',icon,contents/'Resources')
 (contents/'Info.plist').write_bytes(plistlib.dumps(dict(
@@ -93,7 +101,7 @@ def compile(f):
     dep=[f]
     if '.a64.' in f.name: dep.append(P(str(f).replace('.a64.','.')))
     if not o.exists() or any(d.stat().st_mtime>o.stat().st_mtime for d in dep):
-        run('clang','-arch','arm64','-O2','-g','-Wno-everything','-Werror=implicit-function-declaration','-Isrc','-Isrc/w64','-Wa,-Isrc','-c',f,'-o',o)
+        run('clang','-arch','arm64','-mmacosx-version-min=14.0','-O2','-g','-Wno-everything','-Werror=implicit-function-declaration','-Isrc','-Isrc/w64','-Wa,-Isrc','-c',f,'-o',o)
     return o
 files=[*sorted((src/'w64').glob('*.a64.[cm]')),src/'w64/a64glue.c',P('modules.c'),*[src/f'm{k}.s' for k in '1456'],src/'mark/a.c',src/'mark/z.c']
 with concurrent.futures.ThreadPoolExecutor(7) as pool:
@@ -111,7 +119,7 @@ if not P('exports').exists() or P('exports').read_text()!=exp_txt: P('exports').
 fw='Cocoa Metal QuartzCore IOSurface OpenGL AudioToolbox CoreAudio GameController Security'
 ga = contents/'Frameworks/GameAssembly.dylib'
 def link():
-    run('clang','-arch','arm64','-dynamiclib','-O2','-g','-Isrc','-I.',here/'bridge.c',here/'unwind.cpp','-lc++',*objects,
+    run('clang','-arch','arm64','-mmacosx-version-min=14.0','-dynamiclib','-O2','-g','-Isrc','-I.',here/'bridge.c',here/'unwind.cpp','-lc++',*objects,
         *[a for f in fw.split() for a in ('-framework',f)],'-Wl,-w,-x,-exported_symbols_list,exports','-o','GameAssembly.dylib')
     P('GameAssembly.dylib').replace(ga)
     run('codesign','-fs','-',ga)
@@ -123,4 +131,9 @@ if not P('signatures.inc').exists() or P('signatures.inc').stat().st_mtime<max((
 deps = [here/'bridge.c', here/'unwind.cpp', P('signatures.inc'), P('api.inc'), P('exports'), *objects]
 if not ga.exists() or ga.stat().st_mtime < max(d.stat().st_mtime for d in deps):
     link()
-run('codesign','-fs','-',contents/'Frameworks/Startup.dylib',contents/'MacOS/Carrots')
+# Sign every nested Mach-O, then the outer bundle once all resources are final so its seal is valid.
+for code in [contents/'Frameworks/UnityPlayer.dylib', ga, contents/'Frameworks/Startup.dylib',
+             contents/'PlugIns/lib_burst_generated.bundle', contents/'MacOS/UnityPlayer', contents/'MacOS/Carrots']:
+    if code.exists(): run('codesign','--force','--sign','-',code)
+run('codesign','--force','--sign','-',app)
+run('codesign','--verify','--deep','--strict',app)
