@@ -14,7 +14,7 @@ End-user guide for the prebuilt game app. For building from source, see the [REA
 Open Terminal (`Cmd+Space`, type `Terminal`, press Return) and run:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Caliko06/quadrillion-carrots-recomp/main/native/install_release.sh | bash
+curl -fsSL https://github.com/Caliko06/quadrillion-carrots-recomp/releases/latest/download/install.sh | bash
 ```
 
 To copy the command on GitHub, use the copy button on the code block. The script:

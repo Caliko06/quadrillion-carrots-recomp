@@ -1,7 +1,7 @@
 #!/bin/bash
 # One-command install of the prebuilt Quadrillion Carrots app for Apple Silicon Macs.
 #
-#   curl -fsSL https://raw.githubusercontent.com/Caliko06/quadrillion-carrots-recomp/main/native/install_release.sh | bash
+#   curl -fsSL https://github.com/Caliko06/quadrillion-carrots-recomp/releases/latest/download/install.sh | bash
 #
 # Downloads the release DMG with curl (so macOS does not attach a quarantine flag), checks its
 # SHA-256, copies "Quadrillion Carrots.app" to /Applications (or ~/Applications when that is not
